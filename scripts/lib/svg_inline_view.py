@@ -1,16 +1,29 @@
-"""Shared inline SVG view preparation for workbench HTML generation and Store `get`."""
+"""Shared inline SVG view preparation for workbench HTML and Store `get`."""
 import re
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from lib.svg_style_inline import expand_for_inline
-from project_state import SVG, local, sha
+SCRIPTS_DIR = Path(__file__).resolve().parents[1]
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from lib.common import sha256_file  # noqa: E402
+from lib.svg_style_inline import expand_for_inline  # noqa: E402
 
 XLINK_HREF = '{http://www.w3.org/1999/xlink}href'
 SVG_NS = 'http://www.w3.org/2000/svg'
 _URL_REF_RE = re.compile(r'url\(\s*#([^)\s]+)\s*\)')
 ET.register_namespace('', SVG_NS)
 ET.register_namespace('xlink', 'http://www.w3.org/1999/xlink')
+
+
+def _local_path(root_dir, target):
+    root = Path(root_dir).resolve()
+    result = Path(target).resolve()
+    if result == root or root not in result.parents:
+        raise ValueError(f'Path is outside project: {target}')
+    return result
 
 
 def inline_svg_document(
@@ -54,11 +67,11 @@ def inline_svg_document(
             if image_mode == 'project_rel':
                 href = node.get('href') or node.get(XLINK_HREF) or ''
                 if href and not href.startswith(('data:', 'http:', 'https:', '#')):
-                    img_file = local(root_resolved, str((svg_path.parent / href).resolve()))
+                    img_file = _local_path(root_resolved, str((svg_path.parent / href).resolve()))
                     try:
                         if img_file.is_file():
                             rel = img_file.relative_to(root_resolved).as_posix()
-                            ver = sha(img_file)[:12]
+                            ver = sha256_file(img_file)[:12]
                             node.set('data-project-rel', rel)
                             node.set('data-project-ver', ver)
                     except OSError:
@@ -67,7 +80,7 @@ def inline_svg_document(
                 for attr in ('href', XLINK_HREF):
                     href = (node.get(attr) or '').strip()
                     if href and not href.startswith(('data:', 'http:', 'https:', '#')):
-                        img_file = local(root_resolved, str((svg_path.parent / href).resolve()))
+                        img_file = _local_path(root_resolved, str((svg_path.parent / href).resolve()))
                         node.set(attr, img_file.as_uri())
             else:
                 raise ValueError(f'Unsupported image_mode: {image_mode!r}')
@@ -76,25 +89,20 @@ def inline_svg_document(
 
     walk_assign(svg_root)
 
-    # Rewrite url(#...) and href="#..." references to match prefixed IDs
     if id_map:
         for node in svg_root.iter():
             for attr, val in list(node.attrib.items()):
                 if not isinstance(val, str):
                     continue
                 if 'url(#' in val:
-                    new_val = _URL_REF_RE.sub(
-                        lambda m: f'url(#{id_map.get(m.group(1), m.group(1))})', val
+                    node.set(
+                        attr,
+                        _URL_REF_RE.sub(lambda m: f'url(#{id_map.get(m.group(1), m.group(1))})', val),
                     )
-                    node.set(attr, new_val)
                 elif attr in ('href', XLINK_HREF) and val.startswith('#'):
                     ref_id = val[1:]
                     if ref_id in id_map:
                         node.set(attr, '#' + id_map[ref_id])
-            if node.tag.split('}')[-1] == 'style' and node.text:
-                node.text = _URL_REF_RE.sub(
-                    lambda m: f'url(#{id_map.get(m.group(1), m.group(1))})', node.text
-                )
 
     if page_key is not None:
         svg_root.set('data-review-page', page_key)
@@ -109,17 +117,12 @@ def inline_svg_document(
     return ET.tostring(svg_root, encoding='unicode')
 
 
-def prepare_inline_svg(root, key, page_record=None):
+def prepare_inline_svg(root, key, page_record):
     """Expand `<style>`/`:root` vars, strip `<style>`, isolate IDs, and stamp project asset refs."""
-    if page_record is not None:
-        record = page_record
-    else:
-        from workbench_store import get_page
-        record = get_page(root, key)
-    raw_svg = record.get('svg') or ''
+    raw_svg = page_record.get('svg') or ''
     if not raw_svg.strip():
         return ''
-    svg_path = Path(record.get('svg_path') or Path(root) / SVG / f'{key}.svg')
+    svg_path = Path(page_record.get('svg_path') or Path(root) / 'slides' / f'{key}.svg')
     try:
         return inline_svg_document(
             raw_svg,

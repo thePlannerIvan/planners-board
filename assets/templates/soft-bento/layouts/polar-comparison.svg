@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <rect x="0" y="0" width="1920" height="1080" fill="var(--bg)"/>
+  <text x="96" y="88" font-family="var(--font-num)" font-size="var(--size-caption)" font-weight="600" letter-spacing="0.12em" fill="var(--ink-3)">05 / POLAR CONTRAST</text>
+  <text x="96" y="146" font-family="var(--font-sans)" font-size="var(--size-h1)" font-weight="700" fill="var(--ink)">范式跃迁：从坐标硬锁到意图驱动画布</text>
+  <line x1="96" y1="184" x2="1824" y2="184" stroke="var(--line-soft)" stroke-width="1.2"/>
+  <rect x="96" y="232" width="800" height="580" rx="var(--radius)" fill="var(--surface-muted)" stroke="var(--line-soft)" stroke-width="var(--stroke-width)"/>
+  <text x="140" y="296" font-family="var(--font-num)" font-size="var(--size-caption)" font-weight="700" fill="var(--ink-3)">BEFORE · LEGACY WORKFLOW</text>
+  <text x="140" y="350" font-family="var(--font-sans)" font-size="var(--size-h2)" font-weight="700" fill="var(--ink-2)">手工算坐标 + 五步存储仪式</text>
+  <line x1="140" y1="388" x2="852" y2="388" stroke="var(--line-soft)" stroke-width="1"/>
+  <text x="140" y="452" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink-2)">• 模型手算椭圆交点与箭头角度，极易错位</text>
+  <text x="140" y="520" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink-2)">• 几何坐标死锁逼出整组平移补丁</text>
+  <text x="140" y="588" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink-2)">• 模板工厂维护两套网页与 43 MB 冗余快照</text>
+  <text x="140" y="656" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink-2)">• 第三方图表框架默认皮肤与主视觉割裂</text>
+  <rect x="1024" y="232" width="800" height="580" rx="var(--radius)" fill="var(--surface)" stroke="var(--line)" stroke-width="var(--stroke-width)"/>
+  <text x="1068" y="296" font-family="var(--font-num)" font-size="var(--size-caption)" font-weight="700" fill="var(--accent)">AFTER · PLANNERS BOARD</text>
+  <text x="1068" y="350" font-family="var(--font-sans)" font-size="var(--size-h2)" font-weight="700" fill="var(--ink)">可插拔插槽 + 文本/资产双守卫</text>
+  <line x1="1068" y1="388" x2="1780" y2="388" stroke="var(--line-soft)" stroke-width="1"/>
+  <text x="1068" y="452" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink)">• diagram / chart 插槽毫秒级编译纯净原生 SVG</text>
+  <text x="1068" y="520" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink)">• 释放几何坐标，同时硬守卫确认文案与冻结图片</text>
+  <text x="1068" y="588" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink)">• 极简三件套模板，全面退役独立模板 Web 应用</text>
+  <text x="1068" y="656" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink)">• Surface Grammar 令牌驱动跨引擎一键同步换肤</text>
+  <line x1="960" y1="232" x2="960" y2="812" stroke="var(--line-soft)" stroke-width="1.5"/>
+  <rect x="920" y="492" width="80" height="44" rx="var(--radius)" fill="var(--hub-bg)"/>
+  <text x="960" y="520" text-anchor="middle" font-family="var(--font-num)" font-size="var(--size-caption)" font-weight="700" fill="var(--hub-ink)">VS</text>
+  <rect x="96" y="844" width="1728" height="112" rx="var(--radius)" fill="var(--surface)" stroke="var(--line-soft)" stroke-width="var(--stroke-width)"/>
+  <rect x="140" y="878" width="148" height="44" rx="var(--radius)" fill="var(--accent)"/>
+  <text x="214" y="906" text-anchor="middle" font-family="var(--font-num)" font-size="var(--size-caption)" font-weight="700" fill="var(--accent-ink)">TAKEAWAY</text>
+  <text x="316" y="909" font-family="var(--font-sans)" font-size="var(--size-h2)" font-weight="700" fill="var(--ink)">保留工作台完整手感，消除 70% 结构性工程重债。</text>
+  <text x="1824" y="1028" text-anchor="end" data-role="chrome" font-family="var(--font-num)" font-size="var(--size-caption)" fill="var(--ink-3)">05</text>
+</svg>

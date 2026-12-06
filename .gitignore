@@ -6,14 +6,14 @@ venv/
 env/
 *.log
 _internal/
+/slides/
 output/
 outputs/
 dist/
 build/
 *.pptx
+*.pdf
 *.key
 .env
 .env.*
-
-# 发布过的旧模板包（本机回滚用，不进库也不推 GitHub）
-assets/template_library/.history/
+node_modules/

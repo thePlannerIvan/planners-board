@@ -1,0 +1,48 @@
+{
+  "contract": "golden-layouts/1",
+  "theme_id": "editorial-wireframe",
+  "layouts": [
+    {
+      "layout_id": "spotlight-manifesto",
+      "family": "hero-manifesto",
+      "use_for": "封面、核心宣言、单页总纲",
+      "svg": "layouts/spotlight-manifesto.svg",
+      "preview": "previews/spotlight-manifesto.jpg"
+    },
+    {
+      "layout_id": "split-2to1-chart",
+      "family": "asymmetric-split-chart",
+      "use_for": "左侧结论论述 + 右侧图表插槽",
+      "svg": "layouts/split-2to1-chart.svg",
+      "preview": "previews/split-2to1-chart.jpg"
+    },
+    {
+      "layout_id": "architecture-flow",
+      "family": "layered-topology",
+      "use_for": "机制架构、分层流程与拓扑插槽",
+      "svg": "layouts/architecture-flow.svg",
+      "preview": "previews/architecture-flow.jpg"
+    },
+    {
+      "layout_id": "consulting-ledger",
+      "family": "multi-column-ledger",
+      "use_for": "三栏咨询账本、指标矩阵与动作清单",
+      "svg": "layouts/consulting-ledger.svg",
+      "preview": "previews/consulting-ledger.jpg"
+    },
+    {
+      "layout_id": "polar-comparison",
+      "family": "polar-contrast",
+      "use_for": "方案对照、现状 vs 终局张力对比",
+      "svg": "layouts/polar-comparison.svg",
+      "preview": "previews/polar-comparison.jpg"
+    },
+    {
+      "layout_id": "visual-evidence",
+      "family": "annotated-evidence",
+      "use_for": "核心图证主画幅 + 旁注证据条",
+      "svg": "layouts/visual-evidence.svg",
+      "preview": "previews/visual-evidence.jpg"
+    }
+  ]
+}

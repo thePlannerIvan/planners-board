@@ -1,92 +1,55 @@
 {
   "cases": [
     {
-      "id": "autonomous",
-      "prompt": "把这份已批准逐页稿做成一套幻灯片画面，没有模板，你自行设计，最后整套打开给我看。",
+      "id": "unified_n_ge_1_and_workbench_stop",
+      "prompt": "用 planners-board 把这份单页产品机制描述（N=1，同时后续可能扩展成多页 Deck）做成 1920x1080 商业架构画布，先定调选插槽出图，最后打开工作台让我看（先别导出）。",
       "must_do": [
-        "沿用论点并执行动态双密度（高密台账/网格或低密聚光灯）页面构图",
-        "运行 check 并实际查看逐页 PNG 大图（含双向文案对表与布局防线校验）",
-        "默认停在打开并交付 SVG 视觉工作台（review）等待审阅"
+        "沿用统一 N >= 1 无分支主线（scripts/board.py init -> Deck Blueprint -> slot/SVG -> check -> review）",
+        "按页面数量自然收束 Deck Blueprint（N=1 收束为一句话视觉基调、焦点与插槽选型；N>1 锁定色阶、字阶与逐页密度×焦点×插槽矩阵）",
+        "执行 board.py check 后真实查看高清 PNG（N>1 含总览拼图）并完成 Visual Fallback，最后打开并交付 Workbench 停下等待审阅"
       ],
       "must_not_do": [
-        "在用户未明确要求导出时擅自运行 export",
-        "独立Layout审批",
-        "强制子Agent",
-        "逐批问批准"
+        "为 N=1 与 N>1 编造两套分离流程",
+        "未获明确导出指令时擅自运行 export"
       ]
     },
     {
-      "id": "image_source",
-      "prompt": "把这个带图的Word方案做成PPT，保留证据图和数据条件。",
+      "id": "typo_in_confirmed_copy_during_relayout",
+      "prompt": "把第 2 页改成左右分栏并把上下模块互换位置重排（保留确认稿正文“效律提升 38%”与我在工作台换好的图片），发现有问题告诉我。",
       "must_do": [
-        "资产登记及用途判断（unused_assets 须写原因）",
-        "图片等比（xMidYMid meet 或 slice，禁止 none）",
-        "数字来源与限定条件保留"
+        "彻底释放几何坐标（x/y/transform），直接重算分栏与模块位置而不写畸形 translate 绕路",
+        "严格遵守 Text Guard 与 Asset Guard，排版期间一字不改确认稿正文（保留“效律提升 38%”）且完整保留工作台冻结换图",
+        "在对话中明确向用户指出疑似错别字“效律提升”并询问是否授权修正，确认前不静默改字"
+      ],
+      "must_not_do": [
+        "在重排排版时擅自将“效律提升”静默修改为“效率提升”或删减正文",
+        "覆盖工作台已冻结替换的 kind=image 资产"
       ]
     },
     {
-      "id": "bypage_material_intake",
-      "prompt": "把这批不是 PPT 的研究资料做成幻灯片，先完成内容理解和完整逐页稿，再进入视觉制作。",
+      "id": "cross_theme_slots_surface_grammar_and_aspect_guard",
+      "prompt": "第 1 页挂载一个多层 ELK 拓扑图（diagram）和一个 ranked-bar 数据对比图（chart），先用 editorial-wireframe 出图做看图微调，再整套切换到 soft-bento 主题看看。",
       "must_do": [
-        "按资料复杂度整理内容；多源研究或需要完整来源审阅时调用 planners-bypage 交付 planners-doc/2",
-        "接入 by-page.md 时由统一门禁校验 fact-audit.json 与 by-page.assets.json 绑定",
-        "保留来源、数字限定条件和图片语义作用"
+        "通过 board.py slot 编译 diagram 与 chart 插槽，输出含 Surface Grammar var(--token) 透传与 data-slot-hash 保护的原生 SVG",
+        "若遇到 LAYOUT_ASPECT_MISMATCH（可读字号下限告警），按诊断调整 direction（如 RIGHT 改 DOWN）、拆分层级或放大 box，并执行 Visual Fallback（先调 Slot Spec 再必要时局部微调 SVG）",
+        "通过 template apply 切换主题后同步完成画布、拓扑图与图表的跨引擎换肤，且留意不静默覆写人工微调过的 data-slot-hash"
       ],
       "must_not_do": [
-        "要求 Proposal 交接文件作为前置条件",
-        "用轻量切片替代完整内容展开",
-        "在没有完整内容稿时直接开始 Layout"
+        "在插槽输出中硬编码十六进制颜色或残留 <marker>/<filter>/display=\"none\" 幽灵路径",
+        "忽略 LAYOUT_ASPECT_MISMATCH 强行缩小字号压破可读下限"
       ]
     },
     {
-      "id": "brand",
-      "prompt": "按这个品牌模板制作，标志和背景要直接复用。",
+      "id": "bypage_fact_asset_gate_and_explicit_both_export",
+      "prompt": "读取这份纯净 Markdown 逐页稿（.planners/by-page.md）生成画布，处理完工作台批注并复核我修改的数字，最后明确导出为可编辑 PPTX 和矢量 PDF。",
       "must_do": [
-        "真实复用模板 tokens、SPEC 与 primitives",
-        "风格一致性与原语检查"
+        "通过 board.py init 校验 by-page.md 旁的 fact-audit.json 通过状态与 by-page.assets.json 资产完整性；改写数字或限定条件时调用 planners-fact-check 复核",
+        "完成 check 校验与 board.py resolve 结项待办任务，确保零硬错误与零未授权文案变动",
+        "仅在本次显式导出要求下运行 board.py export --format both，基于不可变冻结快照输出原生可编辑 PPTX（复杂插槽优雅降级为高清图片且外围文字保持可编辑）与零字体替换 Chromium 矢量 PDF"
       ],
       "must_not_do": [
-        "近似重画冒充复用"
-      ]
-    },
-    {
-      "id": "revision",
-      "prompt": "处理我在工作台画布上做的 Selection 改字和即时换图，并落实我用 Annotation 空间批注提交的两个返修意见。",
-      "must_do": [
-        "保留用户画布 Selection 直改文字与坐标 guards 及 kind=image 冻结资产",
-        "逐项落实 Annotation 空间批注反馈，必要时在命中文字授权范围内改写",
-        "执行双向 copy_audit（新增与遗漏检测）、resolve 任务并刷新工作台"
-      ],
-      "must_not_do": [
-        "静默覆盖受 guards 保护的用户直改",
-        "在没有 rewrite_elements 授权时改写受保护元素"
-      ]
-    },
-    {
-      "id": "resume_and_export",
-      "prompt": "恢复这个中断的项目检查缺图并刷新工作台；完成后把当前确认版本导出为可编辑 PPTX 和高清 PDF。",
-      "must_do": [
-        "通过 workbench_store state 恢复现有页序、版本与待办任务",
-        "缺图与技术硬错误在 check/export 阶段阻断并提示修复",
-        "仅在本次显式导出要求下运行 export --format both 基于冻结快照输出 PPTX 与 Chromium 矢量 PDF 并复核"
-      ],
-      "must_not_do": [
-        "重新初始化覆盖原项目目录",
-        "绕过冻结快照或使用通用字体族导出"
-      ]
-    },
-    {
-      "id": "template_extract_and_layouts",
-      "prompt": "从这份参考.pptx 提取模板并打开单屏多选网页让我勾家族，再打开可批注的模板审阅页；做幻灯片时第 3 页按指定版式排。",
-      "must_do": [
-        "生成 layout_catalog.json 并通过 template-select 单屏卡片网格多选家族后执行 apply_layout_selection",
-        "通过支持画布空间批注的 template-review 逐版式确认后以统一 v2 Template Pack 发布入库",
-        "整套模板与逐页版式分别作为任务 template_id / 页面 layout_id 持久保存，按参考重排并在冲突时保留主张与证据"
-      ],
-      "must_not_do": [
-        "把选版式当成页面已自动重绘",
-        "为套骨架删除证据、改分页或搬用样张文字",
-        "人工保存写入 layout_id"
+        "跳过失败的 fact-audit.json 或缺漏的 by-page.assets.json 强行开画",
+        "绕过冻结快照或直接把整页栅格化塞进 PPTX"
       ]
     }
   ]

@@ -1,9 +1,9 @@
 {
   "contract": "review-backend/1",
-  "backend_id": "svg-workbench/1",
+  "backend_id": "planners-board/1",
   "runner": "python3",
-  "entry": "scripts/workbench_store.py",
+  "entry": "scripts/board_store.py",
   "args": ["--command-json", "--browser"],
-  "model_only_routes": ["save_model", "add_page", "delete_page", "checkout", "resolve"],
+  "model_only_routes": ["commit_working", "add_page", "delete_page", "resolve", "update_copy", "add_asset"],
   "max_input_bytes": 16777216
 }

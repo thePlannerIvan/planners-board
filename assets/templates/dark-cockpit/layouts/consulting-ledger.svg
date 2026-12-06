@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <rect x="0" y="0" width="1920" height="1080" fill="var(--bg)"/>
+  <text x="96" y="88" font-family="var(--font-num)" font-size="var(--size-caption)" font-weight="600" letter-spacing="0.12em" fill="var(--ink-3)">04 / MULTI-COLUMN CONSULTING LEDGER</text>
+  <text x="96" y="146" font-family="var(--font-sans)" font-size="var(--size-h1)" font-weight="700" fill="var(--ink)">三大战略支柱的量化目标与执行账本</text>
+  <line x1="96" y1="184" x2="1824" y2="184" stroke="var(--line-soft)" stroke-width="1.2"/>
+  <rect x="96" y="232" width="548" height="732" rx="var(--radius)" fill="var(--surface)" stroke="var(--line-soft)" stroke-width="var(--stroke-width)"/>
+  <text x="136" y="302" font-family="var(--font-num)" font-size="40" font-weight="700" fill="var(--accent)">01</text>
+  <text x="136" y="358" font-family="var(--font-sans)" font-size="var(--size-h2)" font-weight="700" fill="var(--ink)">产品力聚焦与单点突破</text>
+  <line x1="136" y1="396" x2="604" y2="396" stroke="var(--line-soft)" stroke-width="1"/>
+  <text x="136" y="452" font-family="var(--font-sans)" font-size="var(--size-body)" font-weight="700" fill="var(--ink)">核心指标</text>
+  <text x="136" y="488" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink-2)">首年活跃留存率提升至 68%</text>
+  <line x1="136" y1="532" x2="604" y2="532" stroke="var(--line-soft)" stroke-width="1"/>
+  <text x="136" y="588" font-family="var(--font-sans)" font-size="var(--size-body)" font-weight="700" fill="var(--ink)">关键动作</text>
+  <text x="136" y="624" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink-2)">砍掉低频周边功能，压缩首屏路径至 2 步</text>
+  <line x1="136" y1="668" x2="604" y2="668" stroke="var(--line-soft)" stroke-width="1"/>
+  <text x="136" y="724" font-family="var(--font-sans)" font-size="var(--size-body)" font-weight="700" fill="var(--ink)">责任里程碑</text>
+  <text x="136" y="760" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink-2)">Q2 完成核心工作台迁移上线</text>
+  <rect x="686" y="232" width="548" height="732" rx="var(--radius)" fill="var(--surface)" stroke="var(--line-soft)" stroke-width="var(--stroke-width)"/>
+  <text x="726" y="302" font-family="var(--font-num)" font-size="40" font-weight="700" fill="var(--ink)">02</text>
+  <text x="726" y="358" font-family="var(--font-sans)" font-size="var(--size-h2)" font-weight="700" fill="var(--ink)">渠道结构重塑与直客沉淀</text>
+  <line x1="726" y1="396" x2="1194" y2="396" stroke="var(--line-soft)" stroke-width="1"/>
+  <text x="726" y="452" font-family="var(--font-sans)" font-size="var(--size-body)" font-weight="700" fill="var(--ink)">核心指标</text>
+  <text x="726" y="488" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink-2)">直客订单占比突破 55%</text>
+  <line x1="726" y1="532" x2="1194" y2="532" stroke="var(--line-soft)" stroke-width="1"/>
+  <text x="726" y="588" font-family="var(--font-sans)" font-size="var(--size-body)" font-weight="700" fill="var(--ink)">关键动作</text>
+  <text x="726" y="624" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink-2)">搭建标杆客户案例库与顾问式转化体系</text>
+  <line x1="726" y1="668" x2="1194" y2="668" stroke="var(--line-soft)" stroke-width="1"/>
+  <text x="726" y="724" font-family="var(--font-sans)" font-size="var(--size-body)" font-weight="700" fill="var(--ink)">责任里程碑</text>
+  <text x="726" y="760" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink-2)">Q3 跑通 10 家头部标杆复购合同</text>
+  <rect x="1276" y="232" width="548" height="732" rx="var(--radius)" fill="var(--surface)" stroke="var(--line-soft)" stroke-width="var(--stroke-width)"/>
+  <text x="1316" y="302" font-family="var(--font-num)" font-size="40" font-weight="700" fill="var(--ink)">03</text>
+  <text x="1316" y="358" font-family="var(--font-sans)" font-size="var(--size-h2)" font-weight="700" fill="var(--ink)">组织协同与自动化门禁</text>
+  <line x1="1316" y1="396" x2="1784" y2="396" stroke="var(--line-soft)" stroke-width="1"/>
+  <text x="1316" y="452" font-family="var(--font-sans)" font-size="var(--size-body)" font-weight="700" fill="var(--ink)">核心指标</text>
+  <text x="1316" y="488" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink-2)">跨团队交付返工率下降 60%</text>
+  <line x1="1316" y1="532" x2="1784" y2="532" stroke="var(--line-soft)" stroke-width="1"/>
+  <text x="1316" y="588" font-family="var(--font-sans)" font-size="var(--size-body)" font-weight="700" fill="var(--ink)">关键动作</text>
+  <text x="1316" y="624" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink-2)">统一交付物检查门禁与资产台账追踪</text>
+  <line x1="1316" y1="668" x2="1784" y2="668" stroke="var(--line-soft)" stroke-width="1"/>
+  <text x="1316" y="724" font-family="var(--font-sans)" font-size="var(--size-body)" font-weight="700" fill="var(--ink)">责任里程碑</text>
+  <text x="1316" y="760" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink-2)">Q4 实现全团队标准流覆盖</text>
+  <text x="1824" y="1028" text-anchor="end" data-role="chrome" font-family="var(--font-num)" font-size="var(--size-caption)" fill="var(--ink-3)">04</text>
+</svg>

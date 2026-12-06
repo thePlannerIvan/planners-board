@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <rect x="0" y="0" width="1920" height="1080" fill="var(--bg)"/>
+  <text x="96" y="108" font-family="var(--font-num)" font-size="var(--size-caption)" font-weight="600" letter-spacing="0.14em" fill="var(--ink-3)">01 / EXECUTIVE MANIFESTO</text>
+  <line x1="96" y1="140" x2="1824" y2="140" stroke="var(--line-soft)" stroke-width="1.2"/>
+  <rect x="96" y="210" width="180" height="38" rx="var(--radius)" fill="var(--accent)"/>
+  <text x="186" y="235" text-anchor="middle" font-family="var(--font-num)" font-size="var(--size-caption)" font-weight="700" fill="var(--accent-ink)">CORE THESIS</text>
+  <text x="96" y="346" font-family="var(--font-sans)" font-size="68" font-weight="700" fill="var(--ink)">重构决策密度与表达秩序</text>
+  <text x="96" y="438" font-family="var(--font-sans)" font-size="68" font-weight="700" fill="var(--ink)">让关键判断一眼穿透全局</text>
+  <text x="96" y="532" font-family="var(--font-sans)" font-size="var(--size-h2)" font-weight="400" fill="var(--ink-2)">以统一造型语法连接手写画布与结构化插槽，确保跨主题视觉同源。</text>
+  <rect x="96" y="660" width="1060" height="280" rx="var(--radius)" fill="var(--surface)" stroke="var(--line-soft)" stroke-width="var(--stroke-width)"/>
+  <text x="140" y="726" font-family="var(--font-num)" font-size="var(--size-caption)" font-weight="600" fill="var(--ink-3)">STRATEGIC LEVERAGE</text>
+  <text x="140" y="790" font-family="var(--font-sans)" font-size="var(--size-h2)" font-weight="700" fill="var(--ink)">单一矢量真源 · 确定性文本守卫 · 可插拔图表拓扑</text>
+  <text x="140" y="854" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink-2)">避免模板拼凑感，保持高留白与克制聚焦。</text>
+  <rect x="1200" y="660" width="624" height="280" rx="var(--radius)" fill="var(--hub-bg)"/>
+  <text x="1248" y="726" font-family="var(--font-num)" font-size="var(--size-caption)" font-weight="600" fill="var(--hub-sub)">KEY METRIC</text>
+  <text x="1248" y="834" font-family="var(--font-num)" font-size="88" font-weight="700" fill="var(--hub-ink)">3.4x</text>
+  <text x="1248" y="892" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--hub-sub)">提案定稿与版式迭代效率提升</text>
+  <text x="1824" y="1028" text-anchor="end" data-role="chrome" font-family="var(--font-num)" font-size="var(--size-caption)" fill="var(--ink-3)">01</text>
+</svg>

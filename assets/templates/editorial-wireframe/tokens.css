@@ -1,0 +1,28 @@
+:root {
+  --theme-name: editorial-wireframe;
+  --theme-label: 框线印刷;
+  --surface-mode: wireframe;
+  --density-default: 读;
+  --radius: 0px;
+  --stroke-width: 1.5px;
+
+  --bg: #F7F7F5;
+  --surface: #FFFFFF;
+  --surface-muted: #EFEFEA;
+  --ink: #141414;
+  --ink-2: #4A4A48;
+  --ink-3: #7A7A76;
+  --line: #2A2A28;
+  --line-soft: #C8C8C4;
+  --accent: #B8292F;
+  --accent-ink: #FFFFFF;
+  --hub-bg: #141414;
+  --hub-ink: #FFFFFF;
+  --hub-sub: #D6D6D2;
+  --font-sans: 'Noto Sans SC', 'Source Han Sans SC', 'PingFang SC', sans-serif;
+  --font-num: 'Inter', 'Helvetica Neue', sans-serif;
+  --size-h1: 42px;
+  --size-h2: 24px;
+  --size-body: 16px;
+  --size-caption: 13px;
+}

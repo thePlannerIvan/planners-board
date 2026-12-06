@@ -1,0 +1,843 @@
+"""Seam 2 tests: Workbench HTML builder, review_surface contract, dual-host parity, and Playwright Chromium UI."""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from PIL import Image
+
+SKILL_ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS_DIR = SKILL_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+BOARD_CLI = SCRIPTS_DIR / "board.py"
+REPO_ROOT = SKILL_ROOT.parents[1]
+REVIEW_CORE_DIR = REPO_ROOT / "00-system" / "planners-review-core"
+
+
+def _run_cli(*args, cwd=None):
+    return subprocess.run(
+        [sys.executable, str(BOARD_CLI), *args],
+        capture_output=True,
+        text=True,
+        cwd=cwd,
+    )
+
+
+def _create_two_page_project(root):
+    proj = Path(root) / "board-proj"
+    md = Path(root) / "deck.md"
+    md.write_text(
+        "# Commercial Board\n\n## Alpha Slide\n\nAlpha core claim.\n\n## Omega Slide\n\nOmega core claim.\n",
+        encoding="utf-8",
+    )
+    res = _run_cli("init", str(proj), "--source", str(md))
+    assert res.returncode == 0, res.stdout + res.stderr
+
+    # Apply built-in Surface Grammar template pack so template/layout gallery has real packs
+    res_tpl = _run_cli("template", "apply", str(proj), "--template-id", "editorial-wireframe")
+    assert res_tpl.returncode == 0, res_tpl.stdout + res_tpl.stderr
+
+    # Add rich SVG elements (card rect, heading, multiline tspan, image) to p01 and p02
+    img_path = proj / "_internal" / "source" / "assets" / "hero.png"
+    img_path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (40, 20), (0x20, 0x80, 0x40)).save(img_path)
+
+    for key, label in (("p01", "Alpha Headline"), ("p02", "Omega Headline")):
+        (proj / "slides" / f"{key}.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">'
+            '<rect id="bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>'
+            '<rect id="card" x="700" y="100" width="320" height="160" fill="#E2E8F0"/>'
+            f'<text id="heading" x="120" y="180" font-size="48" font-family="PingFang SC" fill="#0F172A">{label}</text>'
+            '<text id="multi" x="120" y="300" font-size="32" font-family="PingFang SC" fill="#334155">'
+            '<tspan x="120" dy="0">Line one</tspan><tspan x="120" dy="40">Line two</tspan>'
+            "</text>"
+            '<image id="hero-img" href="../_internal/source/assets/hero.png" x="120" y="420" width="400" height="200" preserveAspectRatio="xMidYMid meet"/>'
+            '<text id="page_num" data-role="chrome" x="1840" y="1040" text-anchor="end" font-size="16" font-family="PingFang SC" fill="#9CA3AF">01 / 02</text>'
+            "</svg>\n",
+            encoding="utf-8",
+        )
+    res_commit = _run_cli("commit", "--root", str(proj))
+    assert res_commit.returncode == 0, res_commit.stdout + res_commit.stderr
+    return proj
+
+
+class ReviewSurfaceContractTests(unittest.TestCase):
+    def test_board_review_surface_only_contract_and_bridge_hygiene(self):
+        import review_surface
+        from lib.planners_modules import resolve_module
+
+        sys.path.insert(0, str(resolve_module("planners-review-core") / "scripts" / "lib"))
+        import review_host
+
+        with tempfile.TemporaryDirectory() as raw:
+            proj = _create_two_page_project(raw)
+
+            res = _run_cli("review", str(proj), "--surface-only")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            out = json.loads(res.stdout)
+            self.assertTrue(out["ok"])
+            self.assertEqual(out["status"], "surface_ready")
+            self.assertFalse(out["host_started"])
+            self.assertEqual(out["command_backend"], "planners-board/1")
+
+            surface_path = Path(out["surface"])
+            self.assertTrue(surface_path.is_file())
+            self.assertIsNone(review_host.host_alive(surface_path))
+            self.assertFalse((proj / "_internal" / "05_review" / review_host.HOST_STATE_NAME).exists())
+
+            doc = json.loads(surface_path.read_text(encoding="utf-8"))
+            self.assertEqual(doc["contract_version"], "review-surface/2.0.0")
+            self.assertEqual(doc["id"], "planners-board/visual")
+            self.assertEqual(doc["command_backend"], "planners-board/1")
+            self.assertEqual(set(doc["capabilities"]), {"asset-upload", "draft", "command"})
+            self.assertEqual(doc["entry"], "02_visual_review.html")
+            self.assertEqual(doc["feedback"], "feedback.json")
+            self.assertEqual(doc["draft"], "draft.json")
+            self.assertEqual(doc["watch"], ["snapshot.json", "../store/head.json", "../store/session_lease.json"])
+            self.assertTrue((surface_path.parent / "../store/head.json").resolve().is_file())
+            self.assertTrue(review_surface.validate_surface(proj))
+
+            html_path = proj / "02_visual_review.html"
+            html = html_path.read_text(encoding="utf-8")
+            self.assertEqual(html.count("{{REVIEW_BRIDGE}}"), 1)
+            self.assertRegex(html, r"(?m)^\s*\{\{REVIEW_BRIDGE\}\}\s*$")
+            self.assertNotIn("template-select", html)
+            self.assertNotIn("templateDecisionSection", html)
+            self.assertNotIn("svg-workbench/1", html)
+            self.assertIn("Planner's Board", html)
+
+            # Bridge is enhancement, not oxygen: render() runs before first await; no bare localStorage
+            boot = html[html.index("(async function boot(){"):]
+            self.assertLess(boot.index("render()"), boot.index("await"))
+            for storage in ("localStorage", "sessionStorage"):
+                stripped = re.sub(r"window\." + storage, "", html)
+                self.assertIsNone(re.search(r"(^|[^.\w])" + storage + r"\s*[.\[]", stripped))
+
+            # Validate using planners-review-core validate-surface.mjs directly
+            validator = REVIEW_CORE_DIR / "scripts" / "validate-surface.mjs"
+            val_proc = subprocess.run(
+                [review_host.node_binary(), str(validator), str(surface_path), "--json"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(val_proc.returncode, 0, val_proc.stdout + val_proc.stderr)
+            val_json = json.loads(val_proc.stdout)
+            self.assertTrue(val_json["valid"], val_json)
+
+    def test_no_template_factory_js_and_zero_collision_with_ppt_hell(self):
+        assets_dir = SKILL_ROOT / "assets" / "workbench"
+        self.assertFalse((assets_dir / "js" / "template").exists())
+        review_cmd = REVIEW_CORE_DIR / "scripts" / "lib" / "review-command.mjs"
+        with tempfile.TemporaryDirectory() as raw:
+            proj = _create_two_page_project(raw)
+            res = _run_cli("review", str(proj), "--surface-only")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            surface_file = Path(json.loads(res.stdout)["surface"])
+            probe = """
+            import { resolveBackendManifest, runBrowserCommand } from %s;
+            const pb = resolveBackendManifest('planners-board/1');
+            const note = resolveBackendManifest('planners-note/1');
+            const retired = resolveBackendManifest('svg-workbench/1');
+            if (!pb || !note || pb.backend_id === note.backend_id || retired !== null) process.exit(2);
+            const st = await runBrowserCommand({
+              dir: %s, projectRoot: %s, file: %s,
+              data: JSON.parse(await (await import('node:fs/promises')).readFile(%s, 'utf8'))
+            }, { op: 'state' });
+            console.log(JSON.stringify({ pb: pb.backend_id, note: note.backend_id, retired, ok: st.ok, order: st.order }));
+            """ % (
+                json.dumps(review_cmd.as_uri()),
+                json.dumps(str(proj.resolve())),
+                json.dumps(str(proj.resolve())),
+                json.dumps(str(surface_file.resolve())),
+                json.dumps(str(surface_file.resolve())),
+            )
+            env = dict(os.environ)
+            env["PLANNERS_REVIEW_SKILL_ROOTS"] = os.pathsep.join([
+                str((REPO_ROOT / "03-design-delivery").resolve()),
+                str((REPO_ROOT / "00-system").resolve()),
+            ])
+            proc = subprocess.run(["node", "--input-type=module", "-e", probe], capture_output=True, text=True, env=env)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["pb"], "planners-board/1")
+            self.assertEqual(data["note"], "planners-note/1")
+            self.assertIsNone(data["retired"])
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["order"], ["p01", "p02"])
+
+    def test_snapshot_freshness_invalidates_when_source_content_changes(self):
+        with tempfile.TemporaryDirectory() as raw:
+            proj = _create_two_page_project(raw)
+            res = _run_cli("review", str(proj), "--surface-only")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            snap_path = proj / "_internal" / "05_review" / "snapshot.json"
+            snap1 = json.loads(snap_path.read_text(encoding="utf-8"))
+
+            # Re-running without changes reuses the existing snapshot
+            res_cached = _run_cli("review", str(proj), "--surface-only")
+            self.assertEqual(res_cached.returncode, 0, res_cached.stdout + res_cached.stderr)
+            snap_cached = json.loads(snap_path.read_text(encoding="utf-8"))
+            self.assertEqual(snap_cached["review_id"], snap1["review_id"])
+
+            # Update project title in page_content.json without touching slide revisions/PNGs
+            content_path = proj / "_internal" / "content" / "page_content.json"
+            content = json.loads(content_path.read_text(encoding="utf-8"))
+            content["project"] = "Updated Board Title"
+            content_path.write_text(json.dumps(content, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            res2 = _run_cli("review", str(proj), "--surface-only")
+            self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+            snap2 = json.loads(snap_path.read_text(encoding="utf-8"))
+            self.assertNotEqual(snap2["review_id"], snap1["review_id"])
+            self.assertNotEqual(snap2["source_sha256"], snap1["source_sha256"])
+            self.assertIn("Updated Board Title", (proj / "02_visual_review.html").read_text(encoding="utf-8"))
+
+
+def _browser_tests_enabled():
+    return os.environ.get("BOARD_BROWSER_TESTS") == "1" or os.environ.get("PPT_BROWSER_TESTS") == "1"
+
+
+@unittest.skipUnless(
+    _browser_tests_enabled(),
+    "set BOARD_BROWSER_TESTS=1 (or PPT_BROWSER_TESTS=1) to run Playwright Chromium Workbench tests",
+)
+class WorkbenchChromiumParityTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.proj = _create_two_page_project(self.tmp.name)
+        from board_store import commit, get_page
+        import review_surface
+        from lib.planners_modules import resolve_module
+
+        sys.path.insert(0, str(resolve_module("planners-review-core") / "scripts" / "lib"))
+        import review_host
+
+        self.commit = commit
+        self.get_page = get_page
+        self.review_surface = review_surface
+        self.review_host = review_host
+
+        from playwright.sync_api import sync_playwright
+        self.playwright = sync_playwright().start()
+        self.browser = self.playwright.chromium.launch(headless=True)
+        self.hosts = []
+        self.errors = []
+
+    def tearDown(self):
+        for host in self.hosts:
+            try:
+                self.review_host.stop_host(host)
+            except Exception:
+                pass
+        try:
+            self.browser.close()
+        finally:
+            self.playwright.stop()
+        for _ in range(30):
+            try:
+                self.tmp.cleanup()
+                return
+            except OSError:
+                time.sleep(0.1)
+        self.tmp.cleanup()
+
+    def _open_dsh_mock_page(self):
+        self.calls = []
+        self.wakes = []
+        self.server_draft = None
+        context = self.browser.new_context(viewport={"width": 1440, "height": 950})
+
+        def backend(_source, body):
+            self.calls.append(body)
+            return self.commit(self.proj, body, browser=True)
+
+        def handle_upload(_source, payload):
+            rel = payload["rel"]
+            raw = bytes(payload["bytes"])
+            dest = (self.proj / rel).resolve()
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(raw)
+            sha = hashlib.sha256(raw).hexdigest()
+            return {"ok": True, "path": rel, "sha256": sha}
+
+        def read_file_bytes(_source, rel):
+            path = (self.proj / rel).resolve()
+            return list(path.read_bytes()) if path.is_file() else []
+
+        def save_draft(_source, body):
+            self.server_draft = body
+            return {"ok": True}
+
+        context.expose_binding("__storeCommand", backend)
+        context.expose_binding("__wake", lambda _src, body: self.wakes.append(body) or {"verified": {"state": "queued"}})
+        context.expose_binding("__draft", save_draft)
+        context.expose_binding("__readDraft", lambda _src: json.dumps(self.server_draft or {}))
+        context.expose_binding("__upload", handle_upload)
+        context.expose_binding("__readFileBytes", read_file_bytes)
+        context.add_init_script("""
+          window.__changedCallbacks = [];
+          window.ReviewBridge = { connect: async () => ({
+            transport: 'postMessage',
+            capabilities: ['command', 'draft', 'asset-upload'],
+            command: body => window.__storeCommand(body),
+            upload: async (file, rel) => {
+              const buf = new Uint8Array(await file.arrayBuffer());
+              return await window.__upload({ rel, bytes: Array.from(buf) });
+            },
+            read: async rel => ({ bytes: await window.__readFileBytes(rel) }),
+            asset: async rel => {
+              const bytes = await window.__readFileBytes(rel);
+              if (!bytes || !bytes.length) {
+                return 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="192" height="108"><rect width="192" height="108" fill="white"/></svg>');
+              }
+              const mime = /\\.jpe?g$/i.test(rel) ? 'image/jpeg' : /\\.webp$/i.test(rel) ? 'image/webp' : 'image/png';
+              return URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: mime }));
+            },
+            draft: body => window.__draft(body),
+            readText: async () => window.__readDraft(),
+            wake: async body => { const res = await window.__wake(body); return res; },
+            on: (event, fn) => window.__changedCallbacks.push(fn)
+          }) };
+        """)
+        self.review_surface.generate(self.proj)
+        page = context.new_page()
+        page.set_default_timeout(7000)
+        page.on("pageerror", lambda err: self.errors.append(str(err)))
+        page.goto((self.proj / "02_visual_review.html").as_uri())
+        page.wait_for_function("typeof canCommand!=='undefined'&&canCommand&&recoveryReady&&workbenchReady")
+        page.wait_for_function("document.querySelector('#svgStageWrap svg')!==null")
+        return context, page
+
+    def test_real_local_host_direct_manipulation_guards_and_unlocked_relayout(self):
+        # Generate workbench + surface and start real planners-review-core local HTTP host
+        res = _run_cli("review", str(self.proj), "--surface-only")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        surface_file = Path(json.loads(res.stdout)["surface"])
+
+        old_py = os.environ.get("PLANNERS_REVIEW_PYTHON")
+        old_roots = os.environ.get("PLANNERS_REVIEW_SKILL_ROOTS")
+        os.environ["PLANNERS_REVIEW_PYTHON"] = sys.executable
+        os.environ["PLANNERS_REVIEW_SKILL_ROOTS"] = str((REPO_ROOT / "03-design-delivery").resolve())
+        try:
+            host = self.review_host.start_host(surface_file)
+            self.hosts.append(host)
+        finally:
+            if old_py is None:
+                os.environ.pop("PLANNERS_REVIEW_PYTHON", None)
+            else:
+                os.environ["PLANNERS_REVIEW_PYTHON"] = old_py
+            if old_roots is None:
+                os.environ.pop("PLANNERS_REVIEW_SKILL_ROOTS", None)
+            else:
+                os.environ["PLANNERS_REVIEW_SKILL_ROOTS"] = old_roots
+
+        context = self.browser.new_context(viewport={"width": 1440, "height": 950})
+        page = context.new_page()
+        page.set_default_timeout(8000)
+        page.on("pageerror", lambda err: self.errors.append(str(err)))
+        try:
+            page.goto(host["url"])
+            page.wait_for_function("typeof canCommand!=='undefined'&&canCommand&&recoveryReady&&workbenchReady")
+            page.wait_for_function("document.querySelector('#svgStageWrap svg')!==null")
+
+            # 1) Marquee multi-select + Shift+Click + Drag with snap + Alt bypass + Arrow nudge + Undo/Redo
+            svg_box = page.locator("#svgStageWrap svg").bounding_box()
+            t_heading = page.locator('#svgStageWrap text[data-orig-id="heading"]').bounding_box()
+            t_multi = page.locator('#svgStageWrap text[data-orig-id="multi"]').bounding_box()
+            page.mouse.move(svg_box["x"] + 8, t_heading["y"] - 12)
+            page.mouse.down()
+            page.mouse.move(max(t_heading["x"] + t_heading["width"], t_multi["x"] + t_multi["width"]) + 20, t_multi["y"] + t_multi["height"] + 12, steps=5)
+            self.assertTrue(page.locator("#marqueeBox").is_visible())
+            page.mouse.up()
+            selected_ids = page.evaluate("() => selectedReviewIds")
+            self.assertEqual(set(selected_ids), {"heading", "multi"})
+
+            # Drag card rect to snap to center guide then Alt bypass
+            card = page.locator('#svgStageWrap rect[data-orig-id="card"]')
+            cbox = card.bounding_box()
+            cx = svg_box["x"] + svg_box["width"] / 2
+            page.mouse.click(cbox["x"] + cbox["width"] / 2, cbox["y"] + cbox["height"] / 2)
+            cbox = card.bounding_box()
+            x0, y0 = cbox["x"] + cbox["width"] / 2, cbox["y"] + cbox["height"] / 2
+            page.mouse.move(x0, y0)
+            page.mouse.down()
+            page.mouse.move(cx + 2, y0, steps=4)
+            self.assertTrue(page.locator("#snapX").is_visible())
+            page.keyboard.down("Alt")
+            page.mouse.move(cx + 4, y0)
+            self.assertFalse(page.locator("#snapX").is_visible())
+            page.mouse.up()
+            page.keyboard.up("Alt")
+
+            # Arrow nudge + single undo
+            dx_before = page.evaluate("() => state.p01.svg_edits.find(r => r.review_id === 'card').dx")
+            page.keyboard.press("ArrowRight")
+            page.keyboard.press("ArrowRight")
+            self.assertEqual(page.evaluate("() => state.p01.svg_edits.find(r => r.review_id === 'card').dx"), dx_before + 2)
+            mod = "Meta" if sys.platform == "darwin" else "Control"
+            page.keyboard.press(f"{mod}+z")
+            self.assertEqual(page.evaluate("() => state.p01.svg_edits.find(r => r.review_id === 'card').dx"), dx_before)
+            page.keyboard.press(f"{mod}+Shift+z")
+            self.assertEqual(page.evaluate("() => state.p01.svg_edits.find(r => r.review_id === 'card').dx"), dx_before + 2)
+            self.assertTrue(page.evaluate("() => flushWorkbench()"))
+
+            # 2) Double-click inline text edit auto-save -> updates human_text_ledger
+            page.locator('#svgStageWrap text[data-orig-id="heading"]').dblclick()
+            page.locator("#inlineCanvasEditor").fill("Confirmed Browser Title")
+            page.locator("#inlineCanvasEditor").press("Enter")
+            page.wait_for_function("() => state.p01.saved_edits.some(e => e.text === 'Confirmed Browser Title')")
+            p01 = self.get_page(self.proj, "p01")
+            self.assertEqual(p01["human_text_ledger"]["edits"]["heading"]["text"], "Confirmed Browser Title")
+
+            # Multiline tspan edit
+            page.locator('#svgStageWrap text[data-orig-id="multi"] tspan').first.dblclick()
+            ed = page.locator("#inlineCanvasEditor")
+            ed.fill("Line A\nLine B\nLine C")
+            ed.press("Enter")
+            self.assertTrue(page.evaluate("() => flushWorkbench()"))
+            saved_tree = ET.fromstring(self.get_page(self.proj, "p01")["svg"])
+            multi_el = next(n for n in saved_tree.iter() if n.get("id") == "multi")
+            self.assertEqual([c.text for c in multi_el if c.tag.endswith("tspan")], ["Line A", "Line B", "Line C"])
+
+            # 3) Corner image resize + meet/slice toggle + swap local image -> Asset Guard ledger updated
+            img_loc = page.locator('#svgStageWrap image[data-orig-id="hero-img"]')
+            img_loc.click()
+            self.assertEqual(page.locator("#elHighlightBox .el-resize-handle:visible").count(), 4)
+            page.locator("#imgFitToggleBtn").click()
+            self.assertEqual(img_loc.get_attribute("preserveAspectRatio"), "xMidYMid slice")
+
+            se_box = page.locator('#elHighlightBox .el-resize-handle[data-corner="se"]').bounding_box()
+            page.mouse.move(se_box["x"] + se_box["width"] / 2, se_box["y"] + se_box["height"] / 2)
+            page.mouse.down()
+            page.mouse.move(se_box["x"] + se_box["width"] / 2 + 60, se_box["y"] + se_box["height"] / 2 + 10, steps=4)
+            page.mouse.up()
+            new_w = float(img_loc.get_attribute("width"))
+            new_h = float(img_loc.get_attribute("height"))
+            self.assertGreater(new_w, 400)
+            self.assertAlmostEqual(new_w / new_h, 2.0, delta=0.05)
+
+            swap_png = Path(self.tmp.name) / "swapped.png"
+            Image.new("RGB", (60, 30), (0x10, 0x20, 0xE0)).save(swap_png)
+            swap_sha = hashlib.sha256(swap_png.read_bytes()).hexdigest()
+            page.locator("#canvasImageFile").set_input_files(str(swap_png))
+            page.wait_for_function("() => state.p01.svg_edits.some(e => e.review_id === 'hero-img' && e.asset_rel)")
+            self.assertTrue(page.evaluate("() => flushWorkbench()"))
+
+            p01_after_img = self.get_page(self.proj, "p01")
+            self.assertEqual(p01_after_img["human_asset_ledger"]["hero-img"]["source_sha256"], swap_sha)
+
+            # 4) Find & replace across page (and undo replace batch)
+            page.locator("#findToggle").click()
+            page.locator("#findQuery").fill("Confirmed Browser Title")
+            page.locator("#replaceValue").fill("Verified Board Title")
+            page.locator("#replaceOne").click()
+            page.wait_for_function("() => !replaceBusy && state.p01.save_status === 'clean' && document.querySelector('#svgStageWrap text[data-orig-id=\"heading\"]').textContent === 'Verified Board Title'")
+            self.assertEqual(self.get_page(self.proj, "p01")["human_text_ledger"]["edits"]["heading"]["text"], "Verified Board Title")
+
+            # Undo replace batch, then re-apply replace
+            page.locator("#undoReplace").click()
+            page.wait_for_function("() => !replaceBusy && state.p01.save_status === 'clean' && document.querySelector('#svgStageWrap text[data-orig-id=\"heading\"]').textContent === 'Confirmed Browser Title'")
+            self.assertEqual(self.get_page(self.proj, "p01")["human_text_ledger"]["edits"]["heading"]["text"], "Confirmed Browser Title")
+            page.locator("#replaceOne").click()
+            page.wait_for_function("() => !replaceBusy && state.p01.save_status === 'clean' && document.querySelector('#svgStageWrap text[data-orig-id=\"heading\"]').textContent === 'Verified Board Title'")
+            self.assertEqual(self.get_page(self.proj, "p01")["human_text_ledger"]["edits"]["heading"]["text"], "Verified Board Title")
+
+            # 5) Pure drag/geometry edits NEVER lock coordinates against model relayout!
+            # Model relayouts slides/p01.svg moving card, heading, multi, and hero-img to new coordinates,
+            # while keeping human-edited text & swapped image -> commit_working SUCCEEDS!
+            working_p01 = self.proj / "slides" / "p01.svg"
+            working_text = working_p01.read_text(encoding="utf-8")
+            relayout_text = (
+                working_text
+                .replace('x="700" y="100"', 'x="920" y="240"')
+                .replace('x="120" y="180"', 'x="200" y="140"')
+                .replace('x="120" y="420"', 'x="200" y="500"')
+            )
+            working_p01.write_text(relayout_text, encoding="utf-8")
+            relayout_res = _run_cli("commit", "--root", str(self.proj), "--page", "p01")
+            self.assertEqual(relayout_res.returncode, 0, relayout_res.stdout + relayout_res.stderr)
+
+            # Model silently altering human-edited text -> BLOCKED by Text Guard!
+            working_p01.write_text(relayout_text.replace("Verified Board Title", "Tampered Title"), encoding="utf-8")
+            tamper_res = _run_cli("commit", "--root", str(self.proj), "--page", "p01")
+            self.assertNotEqual(tamper_res.returncode, 0)
+            self.assertEqual(json.loads(tamper_res.stdout)["code"], "text_guard_violation")
+
+            # Model overwriting browser-swapped image -> BLOCKED by Asset Guard!
+            tamper_img = re.sub(r'(<image[^>]*id="hero-img"[^>]*href=")[^"]+(")', r'\1../_internal/source/assets/hero.png\2', relayout_text)
+            working_p01.write_text(tamper_img, encoding="utf-8")
+            asset_tamper_res = _run_cli("commit", "--root", str(self.proj), "--page", "p01")
+            self.assertNotEqual(asset_tamper_res.returncode, 0)
+            self.assertEqual(json.loads(asset_tamper_res.stdout)["code"], "asset_guard_violation")
+
+            # CLI `board.py review <proj> --no-open` reuses the already-running local host
+            reuse_res = _run_cli("review", str(self.proj), "--no-open")
+            self.assertEqual(reuse_res.returncode, 0, reuse_res.stdout + reuse_res.stderr)
+            reuse_out = json.loads(reuse_res.stdout)
+            self.assertTrue(reuse_out["ok"])
+            self.assertTrue(reuse_out["reused"])
+            self.assertEqual(reuse_out["url"], host["url"])
+
+            self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    def test_dsh_bridge_annotations_history_restore_conflict_rebase_and_rail_reorder(self):
+        context, page = self._open_dsh_mock_page()
+        try:
+            # 1) Sticky Annotation mode (M / Esc), pin editing, allow_rewrite, and feedback task dispatch
+            page.keyboard.press("m")
+            self.assertTrue(page.evaluate("() => marking"))
+            svg_box = page.locator("#svgStageWrap svg").bounding_box()
+            h_box = page.locator('#svgStageWrap text[data-orig-id="heading"]').bounding_box()
+            page.mouse.move(h_box["x"] - 8, h_box["y"] - 8)
+            page.mouse.down()
+            page.mouse.move(h_box["x"] + h_box["width"] + 8, h_box["y"] + h_box["height"] + 8, steps=4)
+            page.mouse.up()
+            page.wait_for_selector("#regionDialog:not([hidden])")
+            self.assertTrue(page.locator("#regionRewriteLabel").is_visible())
+            page.locator("#regionNote").fill("Shorten heading")
+            page.locator("#allowRewrite").check()
+            page.locator("#regionSaveBtn").click()
+            self.assertTrue(page.evaluate("() => marking"))  # sticky mode stays active until Esc/V
+            page.keyboard.press("Escape")
+            self.assertFalse(page.evaluate("() => marking"))
+
+            # Edit existing numbered pin badge, and test deleting a second pin via #regionDeleteBtn
+            page.locator("#regionOverlay .canvas-region-badge").first.click()
+            page.wait_for_selector("#regionDialog:not([hidden])")
+            page.locator("#regionNote").fill("Shorten heading cleanly")
+            page.locator("#regionSaveBtn").click()
+            self.assertIn("Shorten heading cleanly", page.locator("#regions").inner_text())
+
+            page.keyboard.press("m")
+            c_box = page.locator('#svgStageWrap rect[data-orig-id="card"]').bounding_box()
+            page.mouse.move(c_box["x"] + 5, c_box["y"] + 5)
+            page.mouse.down()
+            page.mouse.move(c_box["x"] + 80, c_box["y"] + 60, steps=4)
+            page.mouse.up()
+            page.wait_for_selector("#regionDialog:not([hidden])")
+            page.locator("#regionNote").fill("Temporary pin to delete")
+            page.locator("#regionSaveBtn").click()
+            self.assertEqual(page.locator("#regionOverlay .canvas-region-badge").count(), 2)
+            page.locator("#regionOverlay .canvas-region-badge").nth(1).click()
+            page.wait_for_selector("#regionDeleteBtn:not([hidden])")
+            page.locator("#regionDeleteBtn").click()
+            self.assertEqual(page.locator("#regionOverlay .canvas-region-badge").count(), 1)
+            page.keyboard.press("Escape")
+
+            # Submit page feedback task -> durable task + wake
+            page.locator("#pageDispatch").click()
+            page.wait_for_function("() => !dispatchBusy && state.p01.task !== null && Object.keys(feedbackTasks).length > 0")
+            fb_call = [c for c in self.calls if c.get("op") == "feedback"][-1]
+            self.assertEqual(fb_call["pages"]["p01"]["rewrite_elements"], ["heading"])
+            self.assertTrue(self.wakes and "p01" in self.wakes[-1]["unit"])
+
+            # 2) Template/layout gallery drawer staging
+            page.locator("#pageLayoutBtn").click()
+            page.wait_for_selector("#layoutGalleryPanel:not([hidden])")
+            self.assertGreater(page.locator("#layoutGalleryGrid .gallery-card").count(), 0)
+            page.locator("#layoutGalleryGrid .gallery-card").first.click()
+            self.assertTrue(page.evaluate("() => Boolean(state.p01.layout_staged)"))
+            page.locator("#layoutGalleryPanel .gallery-head .review-icon-button").click()
+
+            # 3) Version history readable labels, readonly preview, and restore
+            rev1 = self.get_page(self.proj, "p01")["revision"]
+            page.locator('#svgStageWrap text[data-orig-id="heading"]').dblclick()
+            page.locator("#inlineCanvasEditor").fill("Temporary Edit")
+            page.locator("#inlineCanvasEditor").press("Enter")
+            self.assertTrue(page.evaluate("() => flushWorkbench()"))
+            rev2 = self.get_page(self.proj, "p01")["revision"]
+            self.assertNotEqual(rev1, rev2)
+
+            page.locator("#versionMenu summary").click()
+            opts = page.locator("#historyRevision option").all_inner_texts()
+            self.assertEqual(opts[0], "当前版本")
+            self.assertRegex(opts[1], r"^\d{2}/\d{2} \d{2}:\d{2} · ")
+            page.locator("#historyRevision").select_option(rev1)
+            page.wait_for_selector("#historyReadonlyBanner:not([hidden])")
+            page.locator("#restoreRevision").click()
+            page.locator("#restoreDialog").get_by_text("恢复", exact=True).click()
+            page.wait_for_function("() => document.querySelector('#message').textContent.includes('已恢复历史版本')")
+            self.assertEqual(
+                next(n.text for n in ET.fromstring(self.get_page(self.proj, "p01")["svg"]).iter() if n.get("id") == "heading"),
+                "Alpha Headline",
+            )
+
+            # 4) Conflict rebase preserves unsent browser text edit
+            page.locator('#svgStageWrap text[data-orig-id="heading"]').dblclick()
+            page.locator("#inlineCanvasEditor").fill("Unsent Conflict Text")
+            page.evaluate("() => clearTimeout(saveTimer)")
+            cur_rev = self.get_page(self.proj, "p01")["revision"]
+            self.commit(
+                self.proj,
+                {
+                    "op": "save",
+                    "operation_id": "op_concurrent_tab",
+                    "page_key": "p01",
+                    "base_revision": cur_rev,
+                    "author": "human",
+                    "edits": [{"element_id": "multi", "kind": "text", "value": "Concurrent Peer Edit"}],
+                },
+                browser=True,
+            )
+            self.assertFalse(page.evaluate("() => flushWorkbench()"))
+            self.assertEqual(page.evaluate("() => state.p01.save_status"), "conflict")
+            page.locator("#retrySave").click()
+            page.wait_for_function("() => state.p01.save_status === 'clean'")
+            rebased_tree = ET.fromstring(self.get_page(self.proj, "p01")["svg"])
+            self.assertEqual(next(n.text for n in rebased_tree.iter() if n.get("id") == "heading"), "Unsent Conflict Text")
+            self.assertEqual(next(n.text for n in rebased_tree.iter() if n.get("id") == "multi"), "Concurrent Peer Edit")
+
+            # 5) Page rail drag reorder persists to store
+            p1_btn = page.locator('#rail button[data-key="p01"]').bounding_box()
+            p2_btn = page.locator('#rail button[data-key="p02"]').bounding_box()
+            page.mouse.move(p1_btn["x"] + p1_btn["width"] / 2, p1_btn["y"] + p1_btn["height"] / 2)
+            page.mouse.down()
+            page.mouse.move(p2_btn["x"] + p2_btn["width"] / 2, p2_btn["y"] + p2_btn["height"] * 0.85, steps=5)
+            page.mouse.up()
+            self.assertTrue(page.evaluate("() => flushWorkbench()"))
+            self.assertEqual(self.commit(self.proj, {"op": "state"})["order"], ["p02", "p01"])
+            self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    def _start_local_host_for(self, proj):
+        res = _run_cli("review", str(proj), "--surface-only")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        surface_file = Path(json.loads(res.stdout)["surface"])
+        old_py = os.environ.get("PLANNERS_REVIEW_PYTHON")
+        old_roots = os.environ.get("PLANNERS_REVIEW_SKILL_ROOTS")
+        os.environ["PLANNERS_REVIEW_PYTHON"] = sys.executable
+        os.environ["PLANNERS_REVIEW_SKILL_ROOTS"] = str((REPO_ROOT / "03-design-delivery").resolve())
+        try:
+            host = self.review_host.start_host(surface_file)
+            self.hosts.append(host)
+            return host
+        finally:
+            if old_py is None:
+                os.environ.pop("PLANNERS_REVIEW_PYTHON", None)
+            else:
+                os.environ["PLANNERS_REVIEW_PYTHON"] = old_py
+            if old_roots is None:
+                os.environ.pop("PLANNERS_REVIEW_SKILL_ROOTS", None)
+            else:
+                os.environ["PLANNERS_REVIEW_SKILL_ROOTS"] = old_roots
+
+    def test_instant_reskin_zero_llm_dirty_slot_protection_and_antigravity_wait_wakeup(self):
+        # Add a real anchored diagram slot with ellipse apex into p01
+        spec_file = Path(self.tmp.name) / "slot_arch.json"
+        spec_file.write_text(
+            json.dumps(
+                {
+                    "slot_id": "browser_arch",
+                    "engine": "diagram",
+                    "mode": "anchored",
+                    "nodes": [
+                        {"id": "apex", "role": "apex", "shape": "ellipse", "cx": 960, "cy": 540, "w": 420, "h": 110, "label": "Hub Core"},
+                        {"id": "leaf", "role": "node", "shape": "rect", "cx": 960, "cy": 820, "w": 360, "h": 96, "label": "Leaf Node"},
+                    ],
+                    "edges": [{"from": "apex", "to": "leaf", "label": "Link"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        slot_res = _run_cli("slot", "diagram", "--project", str(self.proj), "--spec", str(spec_file), "--page", "p01")
+        self.assertEqual(slot_res.returncode, 0, slot_res.stdout + slot_res.stderr)
+        self.assertEqual(_run_cli("commit", "--root", str(self.proj), "--page", "p01").returncode, 0)
+
+        host = self._start_local_host_for(self.proj)
+        context = self.browser.new_context(viewport={"width": 1440, "height": 950})
+        page = context.new_page()
+        page.set_default_timeout(8000)
+        page.on("pageerror", lambda err: self.errors.append(str(err)))
+        wait_proc = None
+        try:
+            page.goto(host["url"])
+            page.wait_for_function("typeof canCommand!=='undefined'&&canCommand&&recoveryReady&&workbenchReady")
+            page.wait_for_function("document.querySelector('#svgStageWrap svg')!==null")
+
+            # Initially offline in local HTTP host
+            self.assertIn("离线", page.locator("#leaseState").inner_text())
+
+            # Mount background board.py wait and verify #leaseState updates passively via watch/poll
+            wait_proc = subprocess.Popen(
+                [sys.executable, str(BOARD_CLI), "wait", str(self.proj), "--session", "sess_browser_1234", "--timeout", "12000", "--poll", "40"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            page.wait_for_function("() => document.querySelector('#leaseState').textContent.includes('sess_bro')")
+
+            # Click Theme button -> zero dedicated audit button/banner; clicking soft-bento runs Instant Reskin
+            page.locator("#deckTemplateBtn").click()
+            page.wait_for_selector("#templateGalleryDialog[open]")
+            body_text = page.locator("body").inner_text()
+            self.assertNotIn("换肤视觉兜底", body_text)
+            page.locator('#templateGalleryGrid .gallery-card', has_text="柔润 Bento").click()
+            page.wait_for_function("() => !document.querySelector('#templateGalleryDialog').open")
+            page.wait_for_function(
+                "() => document.querySelector('#svgStageWrap g[data-slot-id=\"browser_arch\"]')?.getAttribute('data-theme') === 'soft-bento'"
+            )
+            # Clean slot transformed from ellipse to rect pill, zero feedback tasks created
+            self.assertEqual(page.locator('#svgStageWrap g[data-slot-id="browser_arch"] ellipse').count(), 0)
+            st_after = self.commit(self.proj, {"op": "state"})
+            self.assertEqual(st_after["tasks"], {})
+            self.assertTrue(st_after["theme_visual_audit"]["pending"])
+            self.assertEqual(st_after["theme_visual_audit"]["to_theme"], "soft-bento")
+
+            # Mark slot dirty locally in slides/p01.svg and commit, then switch to dark-cockpit -> slot protected!
+            p1_file = self.proj / "slides" / "p01.svg"
+            p1_tree = ET.fromstring(p1_file.read_text(encoding="utf-8"))
+            slot_g = next(n for n in p1_tree.iter() if n.get("data-slot-id") == "browser_arch")
+            slot_txt = next(n for n in slot_g.iter() if n.tag.split("}")[-1] == "text")
+            slot_txt.text = "Manual Locked Hub"
+            p1_file.write_text(ET.tostring(p1_tree, encoding="utf-8").decode("utf-8"), encoding="utf-8")
+            self.assertEqual(_run_cli("commit", "--root", str(self.proj), "--page", "p01").returncode, 0)
+            page.evaluate("() => syncFromHost(true)")
+            page.wait_for_function("() => document.querySelector('#svgStageWrap').textContent.includes('Manual Locked Hub')")
+
+            page.locator("#deckTemplateBtn").click()
+            page.wait_for_selector("#templateGalleryDialog[open]")
+            page.locator('#templateGalleryGrid .gallery-card', has_text="暗色座舱").click()
+            page.wait_for_function("() => !document.querySelector('#templateGalleryDialog').open")
+            page.wait_for_function("() => document.querySelector('#message').textContent.includes('已保护 1 个手改插槽')")
+            self.assertIn("Manual Locked Hub", page.locator('#svgStageWrap g[data-slot-id="browser_arch"]').text_content())
+
+            # Reload page -> dirty protected slots state persists and opt-in force recompile works after reload
+            page.reload()
+            page.wait_for_function("typeof canCommand!=='undefined'&&canCommand&&recoveryReady&&workbenchReady")
+            page.wait_for_function("document.querySelector('#svgStageWrap svg')!==null")
+            page.locator("#deckTemplateBtn").click()
+            page.wait_for_selector("#forceRecompileSlotsBtn:not([hidden])")
+            page.locator("#forceRecompileSlotsBtn").click()
+            page.wait_for_function(
+                "() => document.querySelector('#svgStageWrap g[data-slot-id=\"browser_arch\"]')?.getAttribute('data-theme') === 'dark-cockpit'"
+            )
+
+            # Submitting normal single-page feedback wakes live board.py wait subprocess!
+            page.locator("#feedback").fill("Polish dark contrast on p01")
+            page.locator("#pageDispatch").click()
+            out_wait, err_wait = wait_proc.communicate(timeout=6)
+            self.assertEqual(wait_proc.returncode, 0, err_wait)
+            evt = json.loads(out_wait)
+            self.assertEqual(evt["event"], "task")
+            self.assertTrue(evt["theme_visual_audit"]["pending"])
+            self.assertEqual(self.errors, [])
+        finally:
+            if wait_proc is not None:
+                if wait_proc.poll() is None:
+                    wait_proc.kill()
+                    wait_proc.wait(timeout=3)
+                if wait_proc.stdout:
+                    wait_proc.stdout.close()
+                if wait_proc.stderr:
+                    wait_proc.stderr.close()
+            context.close()
+
+    def test_unreplayable_conflict_background_add_delete_and_multiline_tspan_roundtrip(self):
+        context, page = self._open_dsh_mock_page()
+        try:
+            # 1) Regression 6: Multiline <tspan> Shift+Enter add/remove line round-trip + check + PPTX export
+            page.locator('#svgStageWrap text[data-orig-id="multi"]').dblclick()
+            editor = page.locator("#inlineCanvasEditor")
+            page.wait_for_selector("#inlineCanvasEditor:not([hidden])")
+            editor.press("End")
+            editor.press("Shift+Enter")
+            editor.type("Line Three")
+            editor.press("Enter")
+            self.assertTrue(page.evaluate("() => flushWorkbench()"))
+
+            stored_svg = self.get_page(self.proj, "p01")["svg"]
+            stored_tree = ET.fromstring(stored_svg)
+            multi_el = next(n for n in stored_tree.iter() if n.get("id") == "multi")
+            tspans = [c for c in list(multi_el) if c.tag.split("}")[-1] == "tspan"]
+            self.assertEqual(len(tspans), 3)
+            self.assertEqual("".join(multi_el.itertext()), "Line oneLine twoLine Three")
+
+            chk = _run_cli("check", str(self.proj), "--pages", "p01", "--summary")
+            self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+            exp = _run_cli("export", str(self.proj), "--format", "pptx")
+            self.assertEqual(exp.returncode, 0, exp.stdout + exp.stderr)
+            from pptx import Presentation
+            prs = Presentation(json.loads(exp.stdout)["output_path"])
+            pptx_text = "\n".join(s.text_frame.text for s in prs.slides[0].shapes if s.has_text_frame)
+            self.assertIn("Line Three", pptx_text)
+
+            # Remove the added third line and verify round-trip back to 2 tspans + check + export
+            page.locator('#svgStageWrap text[data-orig-id="multi"]').dblclick()
+            editor = page.locator("#inlineCanvasEditor")
+            page.wait_for_selector("#inlineCanvasEditor:not([hidden])")
+            editor.fill("Line one\nLine two")
+            editor.press("Enter")
+            self.assertTrue(page.evaluate("() => flushWorkbench()"))
+
+            stored_tree2 = ET.fromstring(self.get_page(self.proj, "p01")["svg"])
+            multi_el2 = next(n for n in stored_tree2.iter() if n.get("id") == "multi")
+            tspans2 = [c for c in list(multi_el2) if c.tag.split("}")[-1] == "tspan"]
+            self.assertEqual(len(tspans2), 2)
+            self.assertEqual("".join(multi_el2.itertext()), "Line oneLine two")
+            self.assertEqual(_run_cli("check", str(self.proj), "--pages", "p01", "--summary").returncode, 0)
+            exp2 = _run_cli("export", str(self.proj), "--format", "pptx")
+            self.assertEqual(exp2.returncode, 0, exp2.stdout + exp2.stderr)
+            prs2 = Presentation(json.loads(exp2.stdout)["output_path"])
+            pptx_text2 = "\n".join(s.text_frame.text for s in prs2.slides[0].shapes if s.has_text_frame)
+            self.assertNotIn("Line Three", pptx_text2)
+
+            # 2) Regression 4: Unreplayable conflict (peer deletes #heading while user has unsent edit) preserves draft!
+            svg_box = page.locator("#svgStageWrap svg").bounding_box()
+            page.mouse.click(svg_box["x"] + 20, svg_box["y"] + svg_box["height"] - 20)
+            page.wait_for_function("() => !document.querySelector('#microEditBar').classList.contains('contextual-active')")
+            page.locator('#svgStageWrap text[data-orig-id="heading"]').dblclick()
+            page.locator("#inlineCanvasEditor").fill("Unsent Precious Copy")
+            page.locator("#inlineCanvasEditor").press("Enter")
+            page.evaluate("() => clearTimeout(saveTimer)")
+
+            p1_file = self.proj / "slides" / "p01.svg"
+            p1_tree = ET.fromstring(p1_file.read_text(encoding="utf-8"))
+            for parent in p1_tree.iter():
+                for child in list(parent):
+                    if child.get("id") == "heading":
+                        parent.remove(child)
+            p1_file.write_text(ET.tostring(p1_tree, encoding="utf-8").decode("utf-8"), encoding="utf-8")
+            self.assertEqual(_run_cli("commit", "--root", str(self.proj), "--page", "p01").returncode, 0)
+
+            self.assertFalse(page.evaluate("() => flushWorkbench()"))
+            self.assertEqual(page.evaluate("() => state.p01.save_status"), "conflict")
+            page.locator("#retrySave").click()
+            page.wait_for_function("() => document.querySelector('#message').textContent.includes('没有丢')")
+            self.assertIn("Unsent Precious Copy", json.dumps(self.server_draft, ensure_ascii=False))
+
+            # 3) Regression 5: Background add-page (p03) & delete-page (p02) triggers clean reload without JS error
+            p3_svg = self.proj / "slides" / "p03.svg"
+            p3_svg.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">'
+                '<rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>'
+                '<text x="120" y="180" font-size="48" font-family="PingFang SC" fill="#0F172A">Gamma Slide</text>'
+                '</svg>',
+                encoding="utf-8",
+            )
+            add_res = _run_cli("add-page", str(self.proj), "--page", "p03", "--title", "Gamma Slide")
+            self.assertEqual(add_res.returncode, 0, add_res.stdout + add_res.stderr)
+            del_res = _run_cli("delete-page", str(self.proj), "--page", "p02")
+            self.assertEqual(del_res.returncode, 0, del_res.stdout + del_res.stderr)
+
+            page.evaluate("() => window.__changedCallbacks.forEach(fn => fn())")
+            page.wait_for_function("() => document.querySelectorAll('#rail button').length === 2 && !!document.querySelector('#rail button[data-key=\"p03\"]')")
+            self.assertEqual(page.locator('#rail button[data-key="p02"]').count(), 0)
+            self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

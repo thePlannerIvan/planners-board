@@ -1,68 +1,47 @@
 ---
-name: planners-ppt-hell
-description: 做 PPT、幻灯片、商业 Deck、提取或维护参考模板，以及通过 SVG 视觉工作台排布共创与按需外发导出（PPTX / PDF）时使用。
+name: planners-board
+description: 通用商业视觉画布与可插拔视觉插槽系统（支持 N≥1 单页商业图与多页 Deck 共创）。
 ---
 
-# Planner's PPT Hell
+# Planner's Board (`planners-board`)
 
 > 来源：阿祖不看 TVC · [demyth.info](https://demyth.info) · `Lawyif@163.com`。署名保留在 Skill 与审阅工作台，不写入客户最终 PPTX、导出 PDF/SVG 或 PNG。
 
-本 Skill 的**核心交付物是持久化 SVG 视觉工作台 (`Workbench`)**——它本身就是人机共创、排布、批注与演示的交互终端。用户画布直改与模型候选共用版本库（`workbench_store.py`），`.pptx`、`.pdf` 与冻结快照仅在按需外发时生成。核心术语见 [GLOSSARY.md](GLOSSARY.md)，架构裁决见 [docs/adr/](docs/adr/)。
+以标准 SVG 画布（`N >= 1`，默认 `1920×1080`）为唯一真源与协作中间表示（IR），按需挂载 `diagram` / `chart` 换肤插槽，默认交付浏览器 **Workbench** 并按需导出可编辑 PPTX 或矢量 PDF。术语见 [GLOSSARY.md](GLOSSARY.md)，架构裁决见 `docs/adr/`。
 
-## 同一主线下的任务切入（`Non-linear Playbook`）
+## 统一主线（`N >= 1` Non-linear Playbook）
 
-所有任务共享**「1. 接收 → 2. 定方向与模板 → 3. 工作台制作与审阅交付（默认终点）」**同一条主线，按当前任务与已有半成品切入：
+单页商业图（`N = 1`）与多页提案（`N > 1`）共用同一条非分支主线；已有项目或返修任务直接运行 `state` 定位并续接：
 
-| 当前任务 | 执行路径 | 按需加载的模块 (Disclosed References) |
-|---|---|---|
-| **从零 / 从 Bypage 做幻灯片** | `1 → 2 → 3（打开并交付 Workbench 即完成）` | [02_content_stage.md](references/workflow/02_content_stage.md) → [01_template_intake.md](references/workflow/01_template_intake.md) → [04_svg_stage.md](references/workflow/04_svg_stage.md) + [svg_to_ppt_rules.md](references/domain/svg_to_ppt_rules.md) |
-| **处理工作台返修 / 换模板与版式** | 直接进 `3`（`workbench_store.py state` 读任务） | [04_svg_stage.md](references/workflow/04_svg_stage.md) + [07_visual_review.md](references/workflow/07_visual_review.md) |
-| **提炼外部参考 / 维护库模板包** | 走 `2` 的参考快提或模板入库链 | [01_template_intake.md](references/workflow/01_template_intake.md) + [template_package.md](references/contracts/template_package.md) |
-| **按需外发导出（PPTX / PDF / 冻结快照）** | 仅在用户明确要求导出或工作台点击导出唤醒时执行 | [project_contract.md](references/contracts/project_contract.md#选定版本输出) |
+1. **接收与定调（`Intake & Deck Blueprint`）**：运行 `init` 接入 `by-page.md`、`page_content.json`、Markdown/DOCX、图片目录或 `--title`；传入已定稿材料或已确认上屏文字时同步加 `--copy-confirmed`（及 `--mode 讲|读`）原样锁定，未确认稿件先对话对齐拟上屏文本再进件，随后选主题并确立 `Deck Blueprint`。
+   - **Completion Criteria**：项目已 `init` 或 `state` 恢复、源图片全数登记、视觉参考已实看且 `Deck Blueprint` 明确。
+2. **画布与插槽制作（`Canvas & Visual Slots`）**：直接在 `slides/<page_key>.svg` 编排构图与 `var(--token)` 样式，落实唯一焦点与双密度调度；复杂拓扑与统计图表编写 `Slot Spec` 后运行 `slot` 编译注入。排版时保持受保护文案与冻结图片原样，若发现疑似错别字或措辞隐患，先在对话中向用户提问确认再改字。
+   - **Completion Criteria**：`slides/<page_key>.svg` 已更新、全部插槽已编译注入且受保护正文与冻结图片资产完整无损。
+3. **`check` 与看图保底（`Check & Visual Fallback`）**：运行 `check` 自动原子入库修订版、执行 `Text Guard` / `Asset Guard`、SVG 技术防线校验并生成高清 PNG（`N > 1` 同步输出总览拼图）；真实打开渲染 PNG 目检后执行 `Visual Fallback`（优先调优 `Slot Spec` 参数重编，必要时微调局部 SVG）。
+   - **Completion Criteria**：`check` 零硬错误与零守卫阻断，最新渲染 PNG（及总览拼图）已实际目检通过。
+4. **交付 `Workbench`（默认终点）与唤醒续接**：工作台反馈待办经 `resolve` 结项后，运行 `review` 打开或挂载 `Workbench`；在 Antigravity 等无侧栏宿主中随手在后台挂载 `wait` 监听以接收自动唤醒（DSH 侧栏打开时自动接管租约）。用户在工作台切换 `Theme` 时执行零模型 `Instant Reskin` 并静默挂起 `theme_visual_audit.pending`，下次任务唤醒时由模型先跑 `check` 看总览图兜底微调再随任务清零。仅当用户明确要求导出时运行 `export`；收尾提炼的视觉规律经用户拍板后按 [workflow.md](references/workflow.md) 写入项目偏好记录（如 `.planners/preferences.md`）或目标模板 `SPEC.md`。
+   - **Completion Criteria**：待办 `task_id` 已 `resolve` 清零、`Workbench` 已打开或刷新交付，无侧栏宿主已挂起 `wait` 等待唤醒。
 
-## 核心深模块 CLI（`Deep-module Tools`）
+## 深模块 CLI（唯一入口：`python3 scripts/board.py <subcmd>`）
 
-在 Skill 根目录运行，路径使用绝对路径，具体参数以 `--help` 为准：
+在 Skill 根目录运行，参数与返回值以 `<subcmd> --help` 为唯一真源：
 
-| 工具 CLI | 职责与调用时机 (Seam) |
+| 子命令 | 职责与调用时机（Seam） |
 |---|---|
-| `python3 scripts/init_svg_project.py` | 初始化项目画布与目录（`--source` / `--width` / `--height`）；已有项目直接恢复原目录。 |
-| `python3 scripts/workbench_store.py --root <project>` | 页面版本与任务唯一入口：提供 `state`、`get`、`checkout`、`save`、`add-page`、`delete-page`、`resolve` 参数化子命令（亦兼容 `--command-json` stdin）；参数详情见 `<subcmd> --help`，契约见 [project_contract.md](references/contracts/project_contract.md)。 |
-| `python3 scripts/orchestrate/ppt_pipeline.py <project> <cmd>` | 无状态编排：`check --summary`（按需渲 PNG + 几何/对比防线 + 双向文案对表）、`review [--surface-only]`（生成并打开/刷新 `Workbench`）、`template-select`、`template-review`、`export`（仅显式导出时调用）。 |
-| `python3 scripts/template/template_library.py` | 模板库管理：`list`、`apply`、`publish`、`refresh`、`verify`。配合 `extract_template_pack.py`、`scaffold_template_pack.py`、`apply_layout_selection.py`、`layout_index.py` 使用。 |
+| `init` | 初始化 `N >= 1` 项目（`by-page.md` / Markdown / DOCX / 图片目录 / `--title`）及声明画幅。 |
+| `state` / `get` | 读取页序、修订版、待办任务、`theme_visual_audit` 与 `session_lease`；`get` 读取单页源码与历史。 |
+| `commit` / `add-page` / `delete-page` | 提交 `slides/<page_key>.svg` 变更，或增删画布页面（`add-page` 接入新页、`delete-page` 移除旧页）。 |
+| `update-copy` | 传 `--confirmed-by-user` 按用户明确授权原子更新确认基线文案，同时保留未改动工作台人工编辑。 |
+| `asset` | `add` / `list` 登记项目新图、同步页绑定，并查询像素尺寸与安全 `slice` 框比例范围。 |
+| `template` | `list` / `apply` / `extract` / `pack` / `verify` 管理 `Surface Grammar` 主题、重编未脏插槽与黄金版式。 |
+| `slot` | 编译 `diagram` / `chart` 视觉插槽 Spec 并注入画布（含 5 种统计图表预设，详见 `slots.md`）。 |
+| `check` | 原子提交 `slides/<page_key>.svg`、执行 `Text/Asset Guard` 与防线校验并渲染 PNG；并行子代理加 `--lint-only` 只读预检。 |
+| `review` / `wait` | `review` 打开或挂载 `Workbench`（DSH 传 `--surface-only`）；`wait` 持 `Session Lease` 阻塞等待任务/导出唤醒。 |
+| `resolve` | 结项工作台反馈待办 `task_id`、绑定结果修订版并按需清零 `theme_visual_audit`。 |
+| `export` | 仅在显式要求导出时基于冻结快照输出原生可编辑 PPTX 与 Chromium 矢量 PDF。 |
 
----
+## 按需参考（Disclosed References）
 
-## 1. 接收（`Intake & Resume`）
-
-- **恢复或新建**：已有项目直接跑 `workbench_store.py --root <project> state` 恢复当前页序、修订版与待办任务；新项目按输入源运行 `init_svg_project.py`（衔接细节见 [02_content_stage.md](references/workflow/02_content_stage.md)）：
-  - **Bypage 逐页稿（`planners-doc/2`）**：用 `--source <Project>/.planners/by-page.md` 初始化，自动校验 `fact-audit.json` 与 `by-page.assets.json`，整理进 `_internal/01_content/page_content.json`，沿用同一 `project-memory.md` 与权威 `source-index.json`。
-  - **直接材料**：按复杂度整理进 `page_content.json`，或多源研究时先委派 `planners-bypage`。
-- **Completion Criterion**：来源与画幅可读，每页拥有稳定 `page_key` 与 `page_content.json` 记录，全部源图片已登记且零静默遗漏。
-
-## 2. 定方向与模板（`Direction & Template`）
-
-- **确认秩序与密度基调**：一次确认画幅与视觉来源（用户已指明则直接执行），将本次选择写入 `_internal/01_content/design_direction.md`。
-- **角色分工（`Template Pack vs. Page Composition`）**：
-  - **模板管皮肤与参考骨架**：已选 `Template Pack` 时，色彩、字体、容器形式与现成原语（`primitives/*.svg`）100% 服从模板；
-  - **页面构图力学管层级、双密度与原型**：开画前结合 [page_composition.md](references/domain/page_composition.md)，按每页内容体量动态适配**高密咨询台账（`High-Density Consulting Ledger & Grid`）**或**低密聚光灯留白（`Low-Density Spotlight & Manifesto`）**，并按需选用 9 大拓扑原型。
-- **选用、快提或入库模板**：见 [01_template_intake.md](references/workflow/01_template_intake.md)。开画前必须实际查看所选模板的 `SPEC.md` 与样张（或 `extract_template_pack.py` 生成的 `contact_sheet.png`）。
-- **Completion Criterion**：`design_direction.md` 已落盘，所选模板的规范文档与参考样张已实际查看。
-
-## 3. 工作台制作与审阅交付（`Workbench & Review` — 默认终点）
-
-按 [04_svg_stage.md](references/workflow/04_svg_stage.md) 与 [svg_rules.md](references/domain/svg_rules.md)（导出兼容另读 [svg_to_ppt_rules.md](references/domain/svg_to_ppt_rules.md)）逐页制作、返修并交付工作台：
-
-1. **Checkout → 编辑候选 → Save**：通过 `workbench_store.py` `checkout` 获取候选路径、基版与受保护的 `guards`，编辑候选 SVG 后执行 `save`（附 `base-revision` 与可选 `layout-id` / `task-id`）；整页重建遇到 `human_edits_lost` 时按回执 `guards` 原位保留用户直改。
-2. **版式与反馈任务**：工作台提交的空间批注（`Annotation`）、整套模板（`template_id`）与逐页参考版式（`layout_id`）均作为 pending task 存入 Store。按参考版式组织该页（版式是参考起点，内容冲突时优先保住主张与证据，并在回执说明偏离），保存后调用 `resolve` 绑定结果 revision。
-3. **Check → 多模态看图自检**：运行 `ppt_pipeline.py <project> check --pages ... --summary` 检查技术防线（含切字、低对比淡黄、字宽溢出、未定义 CSS 变量、Emoji 与双向文案对表），**直接打开渲染出的逐页 PNG 大图（`check` 返回的 `png` 路径）目检阅读层级、换行与图片裁切**，发现缺陷立即修候选重跑。
-4. **打开并交付 `Workbench` 即完成本轮工作**：按 [07_visual_review.md](references/workflow/07_visual_review.md) 打开或刷新工作台——DSH 环境跑 `ppt_pipeline.py <project> review --surface-only` 后交 `review_open` 挂入侧栏；非 DSH 跑 `ppt_pipeline.py <project> review` 启动 `planners-review-core` 本地宿主。至此向用户交付工作台并停下等待审阅。
-
-- **Completion Criterion**：本轮所有变更均取得 Store 保存回执（非 `no_change`），`check` 零硬错误，已实际目检最新 PNG 大图，待办 `task_id` 已 `resolve`，且 `Workbench` 已打开或刷新交付。
-
-> **按需外发导出**：仅当用户明确要求导出 `.pptx` / `.pdf` 或工作台点击导出唤醒时，读取 [project_contract.md](references/contracts/project_contract.md#选定版本输出) 执行冻结快照与导出。
-
-## 协同能力与工程维护
-
-- **同行 Skill 协同**：修改页面文案表达调 `slide-copy`；补充论证视角调 `planners-method-wiki`；页面改写改变了数字、主体、时间、单位或限定条件时，在交付前按 [02_content_stage.md](references/workflow/02_content_stage.md) 调用 `planners-fact-check` 复核受影响页。
-- **架构与升级**：模块唯一主人、接口契约与测试门禁见 [references/architecture.md](references/architecture.md)。升级或维护本 Skill 时遵循 `planning-before-create-skill`，候选问题记入 [GOTCHAS.md](GOTCHAS.md)，正式变更记入 [references/maintenance-history.md](references/maintenance-history.md)。
+- 构图力学、双密度调度、商业视觉件工艺与 `var(--token)` 规范 → [design_craft.md](references/design_craft.md)
+- `diagram` / `chart` 极简 `Slot Spec` 范例、脏哈希保护与 `Visual Fallback` 回路 → [slots.md](references/slots.md)
+- `N >= 1` 多源接收、双守卫防篡改、模板提炼、按需导出与偏好回流 → [workflow.md](references/workflow.md)

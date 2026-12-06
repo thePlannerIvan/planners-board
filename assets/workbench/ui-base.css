@@ -1,0 +1,71 @@
+/* Self-hosted review UI base styles (derived from planners-review-core/assets/review-ui.css). */
+:root {
+  --review-accent: #e24b2b;
+  --review-accent-soft: #fff3ef;
+  --review-accent-line: #f0b3a4;
+  --review-accent-strong: #c2410c;
+  --review-accent-text: #b8401c;
+  --review-icon-size: 16px;
+}
+body { font-family: var(--dsw-font-family, Inter, "PingFang SC", "Noto Sans CJK SC", sans-serif); }
+header .brand-left { min-width: 0; }
+header #project { max-width: 30vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button, input, textarea, select { font-family: inherit; letter-spacing: 0; }
+* { letter-spacing: 0; }
+.review-brand { display: flex; align-items: center; gap: 0; width: 28px; min-width: 28px; font-size: 0; font-weight: 650; }
+.review-brand-mark { width: 28px; height: 28px; flex: 0 0 28px; background: var(--review-brand-image) center/contain no-repeat; }
+.review-save-state { font-size: 12px; color: #686870; }
+button:disabled { cursor: default; opacity: .45; }
+@media(max-width:600px) { .watermark, header small { display: none; } }
+
+.review-icon-button,
+.review-secondary-action,
+.review-primary-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  border-radius: var(--dsw-radius-xs);
+  font: inherit;
+  cursor: pointer;
+  transition: background .16s ease, border-color .16s ease, color .16s ease;
+}
+.review-icon-button {
+  width: 30px;
+  padding: 0;
+  border: 1px solid var(--line, var(--dsw-alias-border-l2));
+  background: var(--surface, var(--dsw-alias-bg-layer-1));
+}
+.review-icon-button:hover,
+.review-secondary-action:hover {
+  background: var(--review-accent-soft);
+  border-color: var(--review-accent-line);
+}
+.review-secondary-action {
+  padding: 0 11px;
+  border: 1px solid var(--line-strong, var(--dsw-alias-border-l2));
+  background: var(--surface, var(--dsw-alias-bg-layer-1));
+}
+.review-primary-action {
+  padding: 0 12px;
+  border: 1px solid var(--review-accent-strong);
+  color: var(--dsw-alias-label-primary-foreground, #fff);
+  background: var(--review-accent-strong);
+}
+.review-primary-action:hover { background: #9a3412; border-color: #9a3412; }
+.review-icon {
+  width: var(--review-icon-size);
+  height: var(--review-icon-size);
+  flex: 0 0 var(--review-icon-size);
+  display: inline-block;
+  font-size: 16px;
+  line-height: 1;
+  text-align: center;
+}
+.review-save-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--review-accent);
+}

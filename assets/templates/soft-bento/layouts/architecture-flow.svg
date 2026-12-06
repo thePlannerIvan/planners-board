@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <rect x="0" y="0" width="1920" height="1080" fill="var(--bg)"/>
+  <text x="96" y="88" font-family="var(--font-num)" font-size="var(--size-caption)" font-weight="600" letter-spacing="0.12em" fill="var(--ink-3)">03 / LAYERED TOPOLOGY + DIAGRAM SLOT</text>
+  <text x="96" y="146" font-family="var(--font-sans)" font-size="var(--size-h1)" font-weight="700" fill="var(--ink)">三层解耦系统：输入接收 → 视觉枢纽 → 确定性交付</text>
+  <line x1="96" y1="184" x2="1824" y2="184" stroke="var(--line-soft)" stroke-width="1.2"/>
+  <rect x="96" y="260" width="440" height="460" rx="var(--radius)" fill="var(--surface)" stroke="var(--line-soft)" stroke-width="var(--stroke-width)"/>
+  <text x="136" y="324" font-family="var(--font-num)" font-size="var(--size-caption)" font-weight="700" fill="var(--ink-3)">STAGE 01 · INTAKE</text>
+  <text x="136" y="378" font-family="var(--font-sans)" font-size="var(--size-h2)" font-weight="700" fill="var(--ink)">统一多源接收层</text>
+  <rect x="136" y="424" width="360" height="72" rx="var(--radius)" fill="var(--surface-muted)"/>
+  <text x="160" y="468" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink)">Markdown / by-page 逐页稿</text>
+  <rect x="136" y="518" width="360" height="72" rx="var(--radius)" fill="var(--surface-muted)"/>
+  <text x="160" y="562" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink)">DOCX / 图片目录 / 一句话需求</text>
+  <rect x="136" y="612" width="360" height="72" rx="var(--radius)" fill="var(--surface-muted)"/>
+  <text x="160" y="656" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink)">来源台账与事实核查门禁</text>
+  <line x1="536" y1="490" x2="680" y2="490" stroke="var(--line)" stroke-width="2"/>
+  <polygon points="688,490 668,480 668,500" fill="var(--line)"/>
+  <rect x="692" y="236" width="536" height="508" rx="var(--radius)" fill="var(--hub-bg)"/>
+  <text x="736" y="304" font-family="var(--font-num)" font-size="var(--size-caption)" font-weight="700" fill="var(--hub-sub)">STAGE 02 · VISUAL HUB</text>
+  <text x="736" y="362" font-family="var(--font-sans)" font-size="var(--size-h2)" font-weight="700" fill="var(--hub-ink)">统一 SVG 画布与插槽编译</text>
+  <rect x="736" y="410" width="448" height="86" rx="var(--radius)" fill="var(--accent)"/>
+  <text x="764" y="462" font-family="var(--font-sans)" font-size="var(--size-body)" font-weight="700" fill="var(--accent-ink)">Surface Grammar 跨引擎皮肤注入</text>
+  <rect x="736" y="520" width="212" height="170" rx="var(--radius)" fill="var(--surface)"/>
+  <text x="760" y="576" font-family="var(--font-num)" font-size="var(--size-body)" font-weight="700" fill="var(--ink)">diagram</text>
+  <text x="760" y="620" font-family="var(--font-sans)" font-size="var(--size-caption)" fill="var(--ink-2)">自动正交布线</text>
+  <rect x="972" y="520" width="212" height="170" rx="var(--radius)" fill="var(--surface)"/>
+  <text x="996" y="576" font-family="var(--font-num)" font-size="var(--size-body)" font-weight="700" fill="var(--ink)">chart</text>
+  <text x="996" y="620" font-family="var(--font-sans)" font-size="var(--size-caption)" fill="var(--ink-2)">出版级直标图</text>
+  <line x1="1228" y1="490" x2="1372" y2="490" stroke="var(--line)" stroke-width="2"/>
+  <polygon points="1380,490 1360,480 1360,500" fill="var(--line)"/>
+  <rect x="1384" y="260" width="440" height="460" rx="var(--radius)" fill="var(--surface)" stroke="var(--line-soft)" stroke-width="var(--stroke-width)"/>
+  <text x="1424" y="324" font-family="var(--font-num)" font-size="var(--size-caption)" font-weight="700" fill="var(--ink-3)">STAGE 03 · DELIVERY</text>
+  <text x="1424" y="378" font-family="var(--font-sans)" font-size="var(--size-h2)" font-weight="700" fill="var(--ink)">人机协作与按需导出</text>
+  <rect x="1424" y="424" width="360" height="72" rx="var(--radius)" fill="var(--surface-muted)"/>
+  <text x="1448" y="468" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink)">浏览器 Workbench 直接操控</text>
+  <rect x="1424" y="518" width="360" height="72" rx="var(--radius)" fill="var(--surface-muted)"/>
+  <text x="1448" y="562" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink)">原生可编辑 PPTX 导出</text>
+  <rect x="1424" y="612" width="360" height="72" rx="var(--radius)" fill="var(--surface-muted)"/>
+  <text x="1448" y="656" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink)">零字体替换矢量 PDF</text>
+  <rect x="96" y="792" width="1728" height="156" rx="var(--radius)" fill="var(--surface-muted)" stroke="var(--line-soft)" stroke-width="var(--stroke-width)"/>
+  <text x="140" y="858" font-family="var(--font-num)" font-size="var(--size-caption)" font-weight="700" fill="var(--accent)">GOVERNANCE RAIL</text>
+  <text x="140" y="906" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--ink)">Text Guard 保护确认文案与人工直改 · Asset Guard 冻结工作台换图 · 释放几何坐标支持自由重排</text>
+  <text x="1824" y="1028" text-anchor="end" data-role="chrome" font-family="var(--font-num)" font-size="var(--size-caption)" fill="var(--ink-3)">03</text>
+</svg>

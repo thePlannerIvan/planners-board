@@ -1,0 +1,24 @@
+{
+  "contract": "surface-grammar-pack/1",
+  "files": {
+    "SPEC.md": "20e543f0f6de701ff13d34e16091be68e843fd3d04825de468928ea7e5fc883c",
+    "layouts.json": "33a686f37e88fd6caf68cee2efad97a3e1f6a6f20cd122243b0286faf1116149",
+    "layouts/architecture-flow.svg": "739f1df8a32840fa116d8501f45d7fbf3cdb8774bda9a20d1eca979d2f57cd57",
+    "layouts/consulting-ledger.svg": "cd7580102cad453ce18583d58eb0dddf441096bb9e8d33d193323fa957d3d18c",
+    "layouts/polar-comparison.svg": "79ca52639cccee3b4ff824b88b98ff3c28e4ee1d8a92cd03d4433dc951896d55",
+    "layouts/split-2to1-chart.svg": "7bfe2b6fa3978788860c414f8c638dcc08111b6d5e7eb9a5c2292c52c7d3b48d",
+    "layouts/spotlight-manifesto.svg": "1119f5144bca2dcee365fe867cbc8bb54a7a32cde62885ca540a400e99241159",
+    "layouts/visual-evidence.svg": "83fd8a587876feaeccd8f2cf1e36848a02e965334e889f6d43a6a14053972c98",
+    "previews/architecture-flow.jpg": "a090e3726755961c81c3ab63cca764eac0f6691f73a2724edc88658f4cce6a12",
+    "previews/consulting-ledger.jpg": "9d30022a01b7b48b67f0db9cc00bd494ce439529a78441ffe4f9396de650013f",
+    "previews/polar-comparison.jpg": "e7df03688e02aa65d7bc8e32ba01ec51801e24095d9c6520f608681e858fbd4a",
+    "previews/split-2to1-chart.jpg": "556fc8fe5a699c82f6660d66171448088fa59970767db2db02e3e7bed6416da7",
+    "previews/spotlight-manifesto.jpg": "9f85aa5e6bc4a2ae44650b70f0acbd2dc946600788ce89992066defc1c33c4c0",
+    "previews/visual-evidence.jpg": "0c2e8d7b8847d3a9ee824d4d9ffa153b63d9999972b4dbd939b5bd772c25ce9b",
+    "tokens.css": "5f75b014733200ce751182ece1168037bafd367ff322ddf35a27870b54a84053"
+  },
+  "label": "柔润 Bento",
+  "pack_sha256": "53244af2fb943baadafe036bfefc5b049d456084b54c54f182045ce81eb15bdc",
+  "surface_mode": "bento",
+  "template_id": "soft-bento"
+}

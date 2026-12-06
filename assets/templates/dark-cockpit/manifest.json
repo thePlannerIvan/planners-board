@@ -1,0 +1,24 @@
+{
+  "contract": "surface-grammar-pack/1",
+  "files": {
+    "SPEC.md": "c49dfb8d8de057a2fa44817d855122e82c5e4adffd9f58b1a30424b5daff6e82",
+    "layouts.json": "66570aaa601b5919197e3b3d95d74bec819fee5ce7835c9626a6954ae0ece17b",
+    "layouts/architecture-flow.svg": "739f1df8a32840fa116d8501f45d7fbf3cdb8774bda9a20d1eca979d2f57cd57",
+    "layouts/consulting-ledger.svg": "cd7580102cad453ce18583d58eb0dddf441096bb9e8d33d193323fa957d3d18c",
+    "layouts/polar-comparison.svg": "79ca52639cccee3b4ff824b88b98ff3c28e4ee1d8a92cd03d4433dc951896d55",
+    "layouts/split-2to1-chart.svg": "7bfe2b6fa3978788860c414f8c638dcc08111b6d5e7eb9a5c2292c52c7d3b48d",
+    "layouts/spotlight-manifesto.svg": "1119f5144bca2dcee365fe867cbc8bb54a7a32cde62885ca540a400e99241159",
+    "layouts/visual-evidence.svg": "83fd8a587876feaeccd8f2cf1e36848a02e965334e889f6d43a6a14053972c98",
+    "previews/architecture-flow.jpg": "1245f44fd47618b1b3da1eab13be6324ad7caf9f2774c4c1d29c2813fa8ea59b",
+    "previews/consulting-ledger.jpg": "f90cc5efd627d24ce9de02ba446a489b4915611a9e901cd6f76a0ba213ca9f14",
+    "previews/polar-comparison.jpg": "15d4a4c1792403ffcb1abc43dcd75b39b85033d03162b911a30cc866a374727c",
+    "previews/split-2to1-chart.jpg": "2a678a23ea33ab5de44a6186b222ec2495a80a0bdadebad5c3db11aa55731219",
+    "previews/spotlight-manifesto.jpg": "3f1be436231b3ccd4b00164fb3c7a9051696eb503192964645546df87b940b15",
+    "previews/visual-evidence.jpg": "b8af834938bed86f5bc600013d781085455179728ebcce85e630c6beb4ea11f3",
+    "tokens.css": "1ddad13efe30ed345f72e9eebf7d19f65d72f7709a8b326d3a12d6cf02db63f5"
+  },
+  "label": "暗色座舱",
+  "pack_sha256": "804b52e2472070d3dfebc75e3a54ae965c2d72f89b045037463f52240e3c3ed8",
+  "surface_mode": "dark-cockpit",
+  "template_id": "dark-cockpit"
+}

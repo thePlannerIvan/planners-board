@@ -1,0 +1,28 @@
+:root {
+  --theme-name: dark-cockpit;
+  --theme-label: 暗色座舱;
+  --surface-mode: dark-cockpit;
+  --density-default: 讲;
+  --radius: 12px;
+  --stroke-width: 1.2px;
+
+  --bg: #0C0D11;
+  --surface: #171A22;
+  --surface-muted: #222633;
+  --ink: #F2F4F8;
+  --ink-2: #B8C0D0;
+  --ink-3: #838C9E;
+  --line: #475066;
+  --line-soft: #2B3140;
+  --accent: #E2F827;
+  --accent-ink: #0C0D11;
+  --hub-bg: #E2F827;
+  --hub-ink: #0C0D11;
+  --hub-sub: #2B3140;
+  --font-sans: 'Noto Sans SC', 'Source Han Sans SC', 'PingFang SC', sans-serif;
+  --font-num: 'Inter', 'Helvetica Neue', sans-serif;
+  --size-h1: 42px;
+  --size-h2: 24px;
+  --size-body: 16px;
+  --size-caption: 13px;
+}

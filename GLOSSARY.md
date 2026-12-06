@@ -1,49 +1,65 @@
-# Planner's PPT Hell
+# Planner's Board (`planners-board`)
 
-一个以持久化 SVG 视觉工作台为核心交付物的幻灯片制作系统；人机在同一个页面修订库中共创、排布、批注与呈现，按需冻结快照输出可编辑 PPTX 或高清 PDF。
+面向商业提案、多页 Deck 与单页商业图（架构图、信息图、海报）的通用可视化画布工作台，以可控 SVG 画布为真源，按需挂载可换肤的组件引擎插槽并导出可编辑 PPTX 或矢量 PDF。
 
 ## Language
 
-**Workbench**（视觉工作台）:
-人机共同编辑、查看大图、拖动排布、提交局部反馈与演示页面的持久浏览器交互面；它是本系统的主交付物与默认工作终点。
-_Avoid_: Review Gate, Approval Page, Preview Server
+**Board / Canvas（画布）**:
+承载单页或多页商业视觉作品的统一矢量空间（默认 `16:9`，支持任意画幅），是人机协作与按需导出的唯一真源。
+_Avoid_: Slide File, SVG Draft
 
-**Store**（版本库）:
-唯一持有页序、不可变 SVG 修订版、冻结资产、人工修改守卫、待办任务与冻结快照的持久化修订仓库。
-_Avoid_: Live SVG Directory, Working Copy
+**Deck Blueprint（视觉节奏图）**:
+开画前锁定的全套色阶、字阶与逐页「密度模式 × 视觉焦点 × 插槽选型」规划表，只管视觉编排、不改内容真源。
+_Avoid_: Storyline, Content Outline
 
-**Revision**（页面修订版）:
-单个页面在某一时刻的不可变快照，绑定其 SVG 源码、备注、引用资产与当次使用的版式标识。
-_Avoid_: Draft File, Version Number
+**Visual Slot（视觉插槽）**:
+画布内由专用引擎按结构化参数生成的受控视觉区域，支持矢量（原生 SVG）与程序化静帧（参数化高清图）两类形态。
+_Avoid_: Widget, Plugin Box, Raw Image
 
-**Guard**（人工修改守卫）:
-用户在工作台直接修改某个元素文字时，系统同步对该元素的文本内容与几何坐标（`x`、`y`、`transform`）施加的自动保护锁，防止整页重画时静默覆盖人类意图。
-_Avoid_: Lock Layer, Read-Only Flag
+**Slot Spec（插槽规格）**:
+驱动单个视觉插槽确定性重渲的结构化参数定义，使复杂图表、拓扑或 3D 视觉具备参数级可控性。
+_Avoid_: Prompt, Render Config
 
-**Selection**（画布选区）:
-用户在工作台通过单击单个元素、空白处拖框多选或 `Shift+点击` 选中的元素集合（单元素优先，不引入 `<g>` 组概念）；支持直接编辑并自动保存进 Store，或一键对其发起空间批注。
-_Avoid_: 框选、选中组、元素组
+**Slot Adapter（插槽转接器）**:
+封装开源渲染内核的极薄无状态转换层，负责把 `Slot Spec` 与当前主题的 `Surface Grammar` 编译为兼容画布与导出的 SVG 片段或静帧资产。
+_Avoid_: Custom Engine, Hardcoded Renderer
 
-**Annotation**（空间批注）:
-绑定画布区域坐标和/或命中元素集合的待办修改意见（可附带允许模型改写授权），提交后成为 Store 中的待办任务，不直接修改页面 SVG。
-_Avoid_: 框选框、区域反馈、画框意见
+**Surface Grammar（造型语法）**:
+声明在模板 `tokens.css` 中的视觉形态参数（框线、平面印刷、Bento 卡片或暗色座舱、圆角与描边等），供手写 SVG 与全部插槽转接器共同遵循，确保跨引擎视觉同源。
+_Avoid_: Framework Default Theme, Hardcoded Chart Style
 
-**Template Pack**（模板包）:
-一套可复用的视觉皮肤与骨架资产包，采用 **Theme** 与 **Layouts** 统一双层结构，不再并存旧版刚性锁层格式。
-_Avoid_: Fidelity Template, Style Pack, Theme Library
+**Text Guard（文本守卫）**:
+保护所有确认稿与人工直改文字不被静默篡改的硬守卫；模型发现错别字或措辞建议须先向人确认，绝不以排版为由自行改字。
+_Avoid_: Coordinate Lock, Silent Copy-Edit
 
-**Theme**（主题）:
-模板包中跨页共享的视觉身份层，包含色彩与字阶令牌（`tokens.css`）、画布底壳（`skyline_shell.svg`）与视觉规范说明书（`SPEC.md`）。
-_Avoid_: Master Slide, Color Scheme
+**Asset Guard（资产守卫）**:
+保护用户在工作台直接替换或冻结的画布图片资产不被模型并发重写静默覆盖的硬守卫。
+_Avoid_: Asset Overwrite, Unchecked Image Swap
 
-**Layout**（版式）:
-模板包内单个具名页面的空间骨架参考（由 `layout_id` 与参考 `primitive` SVG 组成），作为排版的参考起点而非强制锁层。
-_Avoid_: Wireframe, Canvas Lock
+**Workbench（视觉工作台）**:
+保留完整浏览器端直接操控能力（选区、拖拽、吸附、缩放、原地改字、换图、空间批注、版本回溯）的持久交互面，是默认交付终点。
+_Avoid_: Template Factory, Approval Gate
 
-**Page Composition**（页面构图力学）:
-与具体视觉皮肤无关的跨项目信息组织法则（见 `references/domain/page_composition.md`），决定单页核心主张、单一视觉焦点、高密/低密双模式调度与九大拓扑原型，但不越权覆盖已选模板包的视觉风格。
-_Avoid_: Universal Mechanics, Global Style Rules, Fixed Coordinate Standard
+**Theme（主题）**:
+模板包中跨页共享的视觉身份层，由声明 `Surface Grammar` 的令牌定义与简洁的风格领词说明书组成；在 `Workbench` 中切换 `Theme` 执行 `Instant Reskin`，区别于由模型重排空间结构的 `Golden Layout`。
+_Avoid_: Master Slide, Style Sheet, Layout Switch
 
-**Snapshot**（冻结快照）:
-在用户显式要求导出可编辑 PPTX 或高清 PDF 时，从 Store 按当前页序与页面修订版生成的不可变只读数据包。
-_Avoid_: Final State, Project Completion
+**Golden Layout（黄金版式）**:
+遵循严格正交准入、不设死固定分类的代表性空间骨架；任何新创意版式皆可纳入，但须在信息拓扑上区别于已有版式。
+_Avoid_: Fixed 8-Layout Menu, Redundant Primitive
+
+**Visual Fallback（看图保底微调）**:
+插槽编译渲染后模型必经的多模态目检回路：优先调整 `Slot Spec` 参数重编，必要时直接微调吐出的原生 SVG 片段。
+_Avoid_: Blind Compile, Black-Box Output
+
+**Instant Reskin（即时换肤）**:
+在 `Workbench` 切换 `Theme` 时不唤醒模型、由确定性引擎直接同步整套画布造型与未手改 `Visual Slot` 并自动生成可回退版本快照的机制。
+_Avoid_: Theme Task, Full Relayout, Live Preview Only
+
+**Deferred Visual Audit（延迟视觉兜底）**:
+每次 `Instant Reskin` 后在版本库静默挂起的待审查标记；界面不新增专属按钮或提示，待用户下次通过常规修改任务唤醒模型时由模型顺带看图巡检并微调异常页面。
+_Avoid_: Auto-Wake on Theme Switch, Dedicated Audit Button
+
+**Session Lease（会话租约）**:
+单项目同时只绑定一个活跃对话监听器的排他租约机制，用于在非侧栏宿主（如 Antigravity）中将 `Workbench` 提交的任务自动唤醒回当前会话，并在新会话或侧栏接管时优雅退让。
+_Avoid_: Global Daemon, Manual Polling, Shared Lock
