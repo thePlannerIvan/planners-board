@@ -546,7 +546,7 @@ class BypageIntakeGateTests(unittest.TestCase):
         )
         self.assertEqual(mod_check.returncode, 0, mod_check.stderr)
         self.assertIn("planners-fact-check", mod_check.stdout)
-        self.assertIn("planners-md", mod_check.stdout)
+        self.assertIn("planners-note", mod_check.stdout)
         self.assertNotIn("planners-source-index", mod_check.stdout)
 
     def test_clean_md_hash_compatibility_between_unanchored_audit_and_anchored_bypage(self):

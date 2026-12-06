@@ -484,7 +484,7 @@ def validate_sibling_assets_manifest(source_path):
     if not manifest_path.is_file():
         return {"present": False}
 
-    assets_cli = module_script("planners-md", "scripts/planners-md.mjs")
+    assets_cli = module_script("planners-note", "scripts/planners-note.mjs")
     _run_node_validator(
         assets_cli,
         ["validate-assets", str(source_path), "--manifest", str(manifest_path)],

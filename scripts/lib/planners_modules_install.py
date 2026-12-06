@@ -54,10 +54,10 @@ MODULE_SPECS = {
         'contracts/fact-audit.schema.json',
         'scripts/validate-fact-audit.mjs',
     ),
-    'planners-md': (
+    'planners-note': (
         'SKILL.md',
-        'contracts/planners-md.md',
-        'scripts/planners-md.mjs',
+        'contracts/planners-note.md',
+        'scripts/planners-note.mjs',
     ),
     'planners-report-kit': (
         'SKILL.md',
