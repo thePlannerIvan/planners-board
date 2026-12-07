@@ -1,5 +1,4 @@
 """Single-file Workbench HTML assembler and source fingerprint helper."""
-import base64
 import json
 from pathlib import Path
 import re
@@ -10,9 +9,10 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from lib.common import sha256_file  # noqa: E402
-from lib.planners_modules import resolve_module  # noqa: E402
 
-ASSETS_DIR = Path(__file__).resolve().parents[2] / "assets" / "workbench"
+SKILL_ROOT = Path(__file__).resolve().parents[2]
+ASSETS_DIR = SKILL_ROOT / "assets" / "workbench"
+WORKBENCH_TOKENS_PATH = SKILL_ROOT / "assets" / "workbench-tokens.css"
 SHELL_PATH = ASSETS_DIR / "shell.html"
 UI_BASE_CSS_PATH = ASSETS_DIR / "ui-base.css"
 WORKBENCH_CSS_PATH = ASSETS_DIR / "workbench.css"
@@ -33,13 +33,9 @@ WORKBENCH_SCRIPTS = (
 )
 
 _PLACEHOLDER_RE = re.compile(
-    r"__(?:DSH_TOKENS|UI_BASE_CSS|WORKBENCH_CSS|DATA|SCRIPTS)__"
+    r"__(?:WORKBENCH_TOKENS|UI_BASE_CSS|WORKBENCH_CSS|BRAND_MARK|DATA|SCRIPTS)__"
 )
 _CLOSING_SCRIPT_RE = re.compile(r"</script", re.IGNORECASE)
-
-
-def _dsh_tokens_path():
-    return resolve_module("planners-review-core") / "assets" / "dsh-tokens.css"
 
 
 def all_participating_files():
@@ -53,7 +49,7 @@ def all_participating_files():
         LOGICS_MARK_PATH,
         ICONS_JS_PATH,
         *script_files,
-        _dsh_tokens_path(),
+        WORKBENCH_TOKENS_PATH,
     ]
     return [path for path in files if path.is_file()]
 
@@ -68,10 +64,16 @@ def _safe_inline_script(source):
 
 
 def _ui_base_css():
-    base_css = UI_BASE_CSS_PATH.read_text(encoding="utf-8")
-    logo_svg = LOGICS_MARK_PATH.read_text(encoding="utf-8")
-    encoded_svg = base64.b64encode(logo_svg.encode("utf-8")).decode("ascii")
-    return base_css + '\n:root {--review-brand-image:url("data:image/svg+xml;base64,' + encoded_svg + '");}'
+    return UI_BASE_CSS_PATH.read_text(encoding="utf-8")
+
+
+def _brand_mark_svg():
+    raw = LOGICS_MARK_PATH.read_text(encoding="utf-8").strip()
+    return raw.replace(
+        "<svg ",
+        '<svg class="review-brand-mark" width="22" height="22" aria-hidden="true" focusable="false" ',
+        1,
+    )
 
 
 def build_workbench_html(data, template_path=None):
@@ -80,7 +82,7 @@ def build_workbench_html(data, template_path=None):
     if not tpl_file.is_file():
         tpl_file = SHELL_PATH
     template = tpl_file.read_text(encoding="utf-8")
-    tokens = _dsh_tokens_path().read_text(encoding="utf-8")
+    tokens = WORKBENCH_TOKENS_PATH.read_text(encoding="utf-8")
     ui_css = _ui_base_css()
     workbench_css = WORKBENCH_CSS_PATH.read_text(encoding="utf-8")
     scripts = "\n".join(
@@ -89,9 +91,10 @@ def build_workbench_html(data, template_path=None):
     )
     payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
     replacements = {
-        "__DSH_TOKENS__": tokens,
+        "__WORKBENCH_TOKENS__": tokens,
         "__UI_BASE_CSS__": ui_css,
         "__WORKBENCH_CSS__": workbench_css,
+        "__BRAND_MARK__": _brand_mark_svg(),
         "__DATA__": payload,
         "__SCRIPTS__": scripts,
     }

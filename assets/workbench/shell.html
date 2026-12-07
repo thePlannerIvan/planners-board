@@ -1,13 +1,14 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Planner's Board · 商业视觉画布</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='16 16 68 68'%3E%3Cstyle%3E.ink%7Bfill:%231F2328%7D@media(prefers-color-scheme:dark)%7B.ink%7Bfill:%23E9E9EC%7D%7D%3C/style%3E%3Cpath class='ink' d='M20 25.5 A3.5 3.5 0 0 1 23.5 22 H33.5 A3.5 3.5 0 0 1 37 25.5 V59 H54.5 A3.5 3.5 0 0 1 58 62.5 V72.5 A3.5 3.5 0 0 1 54.5 76 H20 Z'/%3E%3Ccircle cx='55' cy='42' r='14.5' fill='%23E24B2B'/%3E%3Ccircle class='ink' cx='70' cy='68' r='7'/%3E%3C/svg%3E">
 <style>
-__DSH_TOKENS__
+__WORKBENCH_TOKENS__
 __UI_BASE_CSS__
 __WORKBENCH_CSS__
 </style>
 
 <header>
   <div class="brand-left">
-    <span class="review-brand" aria-label="商业视觉画布"><span class="review-brand-mark" aria-hidden="true"></span><span aria-hidden="true">Logics</span></span>
+    <span class="review-brand" aria-label="商业视觉画布">__BRAND_MARK__<span aria-hidden="true">Logics</span></span>
     <b id="project"></b>
     <span id="headerSlideTitle" class="header-slide-title"></span>
     <span id="pageStatus" class="header-status"></span>
@@ -88,7 +89,7 @@ __WORKBENCH_CSS__
     <div class="stage-head">
       <h2 id="title"></h2>
     </div>
-    <div id="staleNote" hidden style="width:100%;margin:0 0 8px;padding:8px 12px;border-radius:6px;background:var(--dsw-alias-state-warn-tertiary);color:var(--dsw-alias-state-warn-label);font-size:13px;line-height:1.4"></div>
+    <div id="staleNote" class="stale-note" hidden></div>
     <div id="historyReadonlyBanner" class="history-readonly-banner" hidden role="status">
       <span id="historyReadonlyText">正在预览历史版本（只读）</span>
       <div class="history-banner-actions">
@@ -97,8 +98,8 @@ __WORKBENCH_CSS__
       </div>
     </div>
     <div class="preview" id="preview">
-      <i id="snapX" hidden aria-hidden="true" style="position:absolute;pointer-events:none;z-index:12;top:0;bottom:0;border-left:1px solid var(--dsw-static-blue-500)"></i>
-      <i id="snapY" hidden aria-hidden="true" style="position:absolute;pointer-events:none;z-index:12;left:0;right:0;border-top:1px solid var(--dsw-static-blue-500)"></i>
+      <i id="snapX" class="snap-guide snap-x" hidden aria-hidden="true"></i>
+      <i id="snapY" class="snap-guide snap-y" hidden aria-hidden="true"></i>
       <img id="slide" draggable="false" alt="当前画布页">
       <div id="previewMissing" class="preview-missing" hidden>预览还没生成<span>刷新工作台，或运行 check 渲染页面</span></div>
       <div id="svgStageWrap" class="svg-stage-wrap"></div>

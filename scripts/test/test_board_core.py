@@ -286,6 +286,133 @@ class BypageIntakeGateTests(unittest.TestCase):
             self.assertNotEqual(res_no_assets.returncode, 0, "Missing by-page.assets.json must block by-page init")
             self.assertIn("by-page.assets.json", res_no_assets.stdout + res_no_assets.stderr)
 
+    def test_bypage_standalone_doc_assets_fallback_without_planners_note(self):
+        from unittest.mock import patch
+
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        import intake
+        from lib import doc_assets
+
+        real_resolve_module = intake.resolve_module
+
+        def without_planners_note(name, **kwargs):
+            if name == "planners-note":
+                raise ValueError("找不到公共模组 planners-note")
+            return real_resolve_module(name, **kwargs)
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            bundle = _write_valid_bypage_bundle(root / ".planners")
+
+            with patch.object(intake, "resolve_module", side_effect=without_planners_note):
+                # 1) Valid bundle succeeds without planners-note
+                out = intake.init_project(str(root / "proj-standalone"), source=str(bundle["by_page"]))
+                self.assertTrue(out["ok"])
+                self.assertTrue(out["upstream"]["assets_manifest"]["present"])
+                self.assertEqual(out["upstream"]["assets_manifest"]["asset_count"], 1)
+
+                # 2) Markdown fences, N-backtick inline code, and <...> URLs match planners-note parser
+                fenced_md = bundle["by_page_text"].replace(
+                    "![证据图](assets/evidence.png)",
+                    "```md\n![fenced](assets/ghost1.png)\n```\n\n"
+                    "~~~\n![tilde](assets/ghost2.png)\n~~~\n\n"
+                    "示例 `![inline1](assets/ghost3.png)` 与 ``![inline2](assets/ghost4.png)``。\n\n"
+                    "![证据图](<assets/evidence.png> \"证据\")",
+                )
+                bundle["by_page"].write_text(fenced_md, encoding="utf-8")
+                fenced_res = intake.validate_sibling_assets_manifest(bundle["by_page"], required=True)
+                self.assertTrue(fenced_res["present"])
+                self.assertEqual(fenced_res["asset_count"], 1)
+
+                # Restore clean markdown & audit for fault-injection cases
+                bundle["by_page"].write_text(bundle["by_page_text"], encoding="utf-8")
+                bundle["audit_path"].write_text(json.dumps(bundle["audit_payload"], ensure_ascii=False, indent=2), encoding="utf-8")
+                valid_manifest = json.loads(bundle["assets_manifest_path"].read_text(encoding="utf-8"))
+
+                # 3) All 16 doc-assets/1 error codes fail loudly with matching codes
+                outside = root / "secret.png"
+                outside.write_bytes(_png_bytes())
+                symlink_asset = bundle["by_page"].parent / "assets" / "escape.png"
+
+                faults = [
+                    ("manifest_syntax", "{not json"),
+                    ("contract_version", {**valid_manifest, "contract": "doc-assets/99"}),
+                    ("doc_mismatch", {**valid_manifest, "doc": "other.md"}),
+                    ("assets_type", {**valid_manifest, "assets": {}}),
+                    ("asset_shape", {**valid_manifest, "assets": ["bad"]}),
+                    ("asset_path", {**valid_manifest, "assets": [{**valid_manifest["assets"][0], "path": "/abs/evidence.png"}]}),
+                    ("asset_duplicate", {**valid_manifest, "assets": [valid_manifest["assets"][0], valid_manifest["assets"][0]]}),
+                    ("asset_unregistered", {**valid_manifest, "assets": []}),
+                    ("asset_kind", {**valid_manifest, "assets": [{**valid_manifest["assets"][0], "kind": "svg"}]}),
+                    ("asset_hash_mismatch", {**valid_manifest, "assets": [{**valid_manifest["assets"][0], "sha256": "0" * 64}]}),
+                    ("asset_bytes_mismatch", {**valid_manifest, "assets": [{**valid_manifest["assets"][0], "bytes": 999}]}),
+                    ("asset_anchors", {**valid_manifest, "assets": [{**valid_manifest["assets"][0], "anchors": ["b1"]}]}),
+                    ("asset_alt", {**valid_manifest, "assets": [{**valid_manifest["assets"][0], "alt": "错标题"}]}),
+                    ("asset_lineage", {**valid_manifest, "assets": [{**valid_manifest["assets"][0], "replaced_from_sha256": "bad"}]}),
+                    (
+                        "asset_lineage",
+                        {**valid_manifest, "assets": [{**valid_manifest["assets"][0], "replaced_from_sha256": valid_manifest["assets"][0]["sha256"]}]},
+                    ),
+                ]
+                for idx, (expected_code, payload) in enumerate(faults):
+                    raw_text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False, indent=2)
+                    bundle["assets_manifest_path"].write_text(raw_text, encoding="utf-8")
+                    with self.assertRaises(ValueError, msg=f"Fault {expected_code} must raise") as ctx:
+                        intake.init_project(str(root / f"proj-fault-{idx}"), source=str(bundle["by_page"]))
+                    self.assertIn(f"[{expected_code}]", str(ctx.exception))
+
+                # asset_unreferenced & asset_missing
+                extra = {
+                    **valid_manifest["assets"][0],
+                    "path": "assets/unused.png",
+                }
+                (bundle["by_page"].parent / "assets" / "unused.png").write_bytes(_png_bytes())
+                bundle["assets_manifest_path"].write_text(
+                    json.dumps({**valid_manifest, "assets": [valid_manifest["assets"][0], extra]}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(ValueError) as ctx_unref:
+                    intake.init_project(str(root / "proj-unref"), source=str(bundle["by_page"]))
+                self.assertIn("[asset_unreferenced]", str(ctx_unref.exception))
+
+                # Symlink escaping doc dir -> asset_path
+                try:
+                    symlink_asset.symlink_to(outside)
+                except OSError:
+                    symlink_asset = None
+                if symlink_asset is not None:
+                    escape_md = bundle["by_page_text"].replace("assets/evidence.png", "assets/escape.png")
+                    bundle["by_page"].write_text(escape_md, encoding="utf-8")
+                    rec = doc_assets.validate_doc_assets_manifest(bundle["by_page"], bundle["assets_manifest_path"])
+                    self.assertFalse(rec["valid"])
+                    self.assertTrue(any(e["code"] == "asset_path" for e in rec["errors"]))
+                    symlink_asset.unlink()
+                    bundle["by_page"].write_text(bundle["by_page_text"], encoding="utf-8")
+
+                # asset_missing (missing file on disk) and manifest_missing
+                bundle["img_path"].unlink()
+                bundle["assets_manifest_path"].write_text(json.dumps(valid_manifest, ensure_ascii=False), encoding="utf-8")
+                with self.assertRaises(ValueError) as ctx_missing:
+                    intake.validate_sibling_assets_manifest(bundle["by_page"], required=True)
+                self.assertIn("[asset_missing]", str(ctx_missing.exception))
+
+                rec_missing_manifest = doc_assets.validate_doc_assets_manifest(
+                    bundle["by_page"], bundle["by_page"].with_name("absent.assets.json")
+                )
+                self.assertFalse(rec_missing_manifest["valid"])
+                self.assertEqual(rec_missing_manifest["errors"][0]["code"], "manifest_missing")
+
+            # 4) When planners-note IS installed and rejects manifest, fail loudly without falling back
+            bundle["img_path"].write_bytes(_png_bytes())
+            bad_manifest = json.loads(json.dumps(valid_manifest))
+            bad_manifest["assets"][0]["sha256"] = "0" * 64
+            bundle["assets_manifest_path"].write_text(json.dumps(bad_manifest, ensure_ascii=False), encoding="utf-8")
+            with patch.object(doc_assets, "validate_doc_assets_manifest", side_effect=AssertionError("should not fallback")):
+                with self.assertRaises(ValueError) as ctx_node:
+                    intake.validate_sibling_assets_manifest(bundle["by_page"], required=True)
+                self.assertIn("asset_hash_mismatch", str(ctx_node.exception))
+
 
 class TextGuardTests(unittest.TestCase):
     def test_text_guard_protects_human_edits_deletions_baseline_and_exempts_only_chrome_axis_tick(self):

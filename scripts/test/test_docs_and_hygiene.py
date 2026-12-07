@@ -91,6 +91,7 @@ class GlossaryAndAdrTests(unittest.TestCase):
             "0006-instant-theme-reskin-and-deferred-visual-audit.md",
             "0007-board-scoped-session-lease-for-antigravity-wakeup.md",
             "0008-curated-chart-presets-over-raw-vegalite.md",
+            "0009-workbench-design-tokens-and-intake-decoupling.md",
         )
         for name in expected_adrs:
             adr_path = adr_dir / name

@@ -360,6 +360,8 @@ class WorkbenchChromiumParityTests(unittest.TestCase):
             page.mouse.up()
             selected_ids = page.evaluate("() => selectedReviewIds")
             self.assertEqual(set(selected_ids), {"heading", "multi"})
+            self.assertTrue(page.locator("#microEditBar.contextual-active").is_visible())
+            self.assertEqual(page.locator("#multiSelectBadge").inner_text(), "已选 2 项")
 
             # Drag card rect to snap to center guide then Alt bypass
             card = page.locator('#svgStageWrap rect[data-orig-id="card"]')
@@ -494,6 +496,17 @@ class WorkbenchChromiumParityTests(unittest.TestCase):
     def test_dsh_bridge_annotations_history_restore_conflict_rebase_and_rail_reorder(self):
         context, page = self._open_dsh_mock_page()
         try:
+            # Verify inline SVG brand mark & that explicit light mode overrides OS dark preference
+            page.emulate_media(color_scheme="dark")
+            page.evaluate("() => { document.body.removeAttribute('data-ds-dark-theme'); document.body.setAttribute('data-ds-light-theme', ''); }")
+            self.assertEqual(page.locator("header svg.review-brand-mark").count(), 1)
+            self.assertFalse(page.evaluate("() => document.body.hasAttribute('data-ds-dark-theme')"))
+            self.assertEqual(page.evaluate("() => getComputedStyle(document.body).backgroundColor"), "rgb(246, 246, 247)")
+            page.evaluate("() => { document.body.removeAttribute('data-ds-light-theme'); document.body.setAttribute('data-ds-dark-theme', ''); }")
+            self.assertTrue(page.evaluate("() => document.body.hasAttribute('data-ds-dark-theme')"))
+            page.evaluate("() => { document.body.removeAttribute('data-ds-dark-theme'); }")
+            page.emulate_media(color_scheme="light")
+
             # 1) Sticky Annotation mode (M / Esc), pin editing, allow_rewrite, and feedback task dispatch
             page.keyboard.press("m")
             self.assertTrue(page.evaluate("() => marking"))
@@ -504,6 +517,12 @@ class WorkbenchChromiumParityTests(unittest.TestCase):
             page.mouse.move(h_box["x"] + h_box["width"] + 8, h_box["y"] + h_box["height"] + 8, steps=4)
             page.mouse.up()
             page.wait_for_selector("#regionDialog:not([hidden])")
+            self.assertEqual(page.locator("#regionHitInfo .region-hit-chip").count(), 0)
+            self.assertIn("Alpha Head", page.locator("#regionHitInfo .region-hit-summary").inner_text())
+            self.assertFalse(page.locator("#regionHitInfo .region-hit-details").is_visible())
+            page.locator("#regionHitInfo .region-hit-toggle").click()
+            self.assertTrue(page.locator("#regionHitInfo .region-hit-details").is_visible())
+            self.assertEqual(page.locator("#regionRewriteText").inner_text(), "允许模型改写上述 1 处文字")
             self.assertTrue(page.locator("#regionRewriteLabel").is_visible())
             page.locator("#regionNote").fill("Shorten heading")
             page.locator("#allowRewrite").check()
@@ -540,6 +559,7 @@ class WorkbenchChromiumParityTests(unittest.TestCase):
             page.wait_for_function("() => !dispatchBusy && state.p01.task !== null && Object.keys(feedbackTasks).length > 0")
             fb_call = [c for c in self.calls if c.get("op") == "feedback"][-1]
             self.assertEqual(fb_call["pages"]["p01"]["rewrite_elements"], ["heading"])
+            self.assertEqual(fb_call["pages"]["p01"]["annotations"][0]["targets"][0]["review_id"], "heading")
             self.assertTrue(self.wakes and "p01" in self.wakes[-1]["unit"])
 
             # 2) Template/layout gallery drawer staging

@@ -1,20 +1,24 @@
-/* Self-hosted review UI base styles (derived from planners-review-core/assets/review-ui.css). */
+/* Self-hosted Workbench UI base styles aligned with DESIGN.md & workbench-tokens.css. */
 :root {
-  --review-accent: #e24b2b;
-  --review-accent-soft: #fff3ef;
-  --review-accent-line: #f0b3a4;
-  --review-accent-strong: #c2410c;
-  --review-accent-text: #b8401c;
   --review-icon-size: 16px;
 }
-body { font-family: var(--dsw-font-family, Inter, "PingFang SC", "Noto Sans CJK SC", sans-serif); }
+body { font-family: var(--wb-font-sans); }
 header .brand-left { min-width: 0; }
 header #project { max-width: 30vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button, input, textarea, select { font-family: inherit; letter-spacing: 0; }
 * { letter-spacing: 0; }
-.review-brand { display: flex; align-items: center; gap: 0; width: 28px; min-width: 28px; font-size: 0; font-weight: 650; }
-.review-brand-mark { width: 28px; height: 28px; flex: 0 0 28px; background: var(--review-brand-image) center/contain no-repeat; }
-.review-save-state { font-size: 12px; color: #686870; }
+.review-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  width: 22px;
+  min-width: 22px;
+  font-size: 0;
+  color: var(--wb-ink-strong);
+  flex-shrink: 0;
+}
+.review-brand-mark { width: 22px; height: 22px; flex: 0 0 22px; display: block; }
+.review-save-state { font-size: 12px; color: var(--wb-muted); }
 button:disabled { cursor: default; opacity: .45; }
 @media(max-width:600px) { .watermark, header small { display: none; } }
 
@@ -26,34 +30,47 @@ button:disabled { cursor: default; opacity: .45; }
   justify-content: center;
   gap: 6px;
   min-height: 30px;
-  border-radius: var(--dsw-radius-xs);
+  border-radius: var(--wb-radius-sm);
   font: inherit;
   cursor: pointer;
-  transition: background .16s ease, border-color .16s ease, color .16s ease;
+  transition: background var(--wb-dur-fast) var(--wb-ease-out),
+    border-color var(--wb-dur-fast) var(--wb-ease-out),
+    color var(--wb-dur-fast) var(--wb-ease-out),
+    opacity var(--wb-dur-fast) var(--wb-ease-out),
+    transform var(--wb-dur-fast) var(--wb-ease-out);
 }
 .review-icon-button {
   width: 30px;
   padding: 0;
-  border: 1px solid var(--line, var(--dsw-alias-border-l2));
-  background: var(--surface, var(--dsw-alias-bg-layer-1));
-}
-.review-icon-button:hover,
-.review-secondary-action:hover {
-  background: var(--review-accent-soft);
-  border-color: var(--review-accent-line);
+  border: 1px solid var(--wb-line-strong);
+  background: var(--wb-paper);
+  color: var(--wb-ink);
 }
 .review-secondary-action {
   padding: 0 11px;
-  border: 1px solid var(--line-strong, var(--dsw-alias-border-l2));
-  background: var(--surface, var(--dsw-alias-bg-layer-1));
+  border: 1px solid var(--wb-line-strong);
+  background: var(--wb-paper);
+  color: var(--wb-ink);
+}
+.review-icon-button:hover:not(:disabled),
+.review-secondary-action:hover:not(:disabled) {
+  background: var(--wb-hover);
+  border-color: var(--wb-line-strong);
+  color: var(--wb-ink-strong);
 }
 .review-primary-action {
-  padding: 0 12px;
-  border: 1px solid var(--review-accent-strong);
-  color: var(--dsw-alias-label-primary-foreground, #fff);
-  background: var(--review-accent-strong);
+  padding: 0 13px;
+  border: 1px solid var(--wb-accent);
+  color: var(--wb-on-accent);
+  background: var(--wb-accent);
+  font-weight: 500;
 }
-.review-primary-action:hover { background: #9a3412; border-color: #9a3412; }
+.review-primary-action:hover:not(:disabled) { opacity: .88; }
+.review-icon-button:active:not(:disabled),
+.review-secondary-action:active:not(:disabled),
+.review-primary-action:active:not(:disabled) {
+  transform: scale(var(--wb-press-scale));
+}
 .review-icon {
   width: var(--review-icon-size);
   height: var(--review-icon-size);
@@ -62,10 +79,4 @@ button:disabled { cursor: default; opacity: .45; }
   font-size: 16px;
   line-height: 1;
   text-align: center;
-}
-.review-save-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--review-accent);
 }

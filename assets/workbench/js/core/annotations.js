@@ -149,36 +149,108 @@ function hitTestSvgElements(normRect) {
   return { targets: hits.slice(0, 24), summary: summarizeTargets(hits) };
 }
 
+function summarizeRegionGroups(items) {
+  const counts = new Map();
+  for (const item of items) {
+    const label = tagLabel(item.tag);
+    counts.set(label, (counts.get(label) || 0) + 1);
+  }
+  return [...counts.entries()];
+}
+
+function formatRegionSummary(list) {
+  if (!list.length) return '已框选空白区域';
+  const textHits = list.filter(item => item.tag === 'text');
+  const otherCount = list.length - textHits.length;
+  if (textHits.length) {
+    const rawFirst = textHits.find(t => t.text)?.text || '';
+    const firstSnippet = rawFirst.length > 10 ? rawFirst.slice(0, 10) + '…' : rawFirst;
+    const textPart = textHits.length === 1
+      ? (firstSnippet ? `命中文字「${firstSnippet}」` : '命中 1 处文字')
+      : (firstSnippet ? `命中「${firstSnippet}」等 ${textHits.length} 处文字` : `命中 ${textHits.length} 处文字`);
+    return otherCount > 0 ? `${textPart} · 含 ${otherCount} 个图形` : textPart;
+  }
+  if (list.length === 1) return `已框选 1 个${tagLabel(list[0].tag)}`;
+  const groups = summarizeRegionGroups(list).slice(0, 3).map(([label, n]) => `${label}×${n}`).join('、');
+  return `已框选 ${list.length} 个图形（${groups}）`;
+}
+
 function renderRegionHitChips(targets) {
   const info = $('#regionHitInfo');
   info.hidden = false;
   info.replaceChildren();
   const list = Array.isArray(targets) ? targets : [];
+  const bar = document.createElement('div');
+  bar.className = 'region-hit-bar';
+  const summary = document.createElement('span');
+  summary.className = 'region-hit-summary';
+  summary.textContent = formatRegionSummary(list);
+  summary.title = summary.textContent;
+  bar.append(summary);
+
   if (!list.length) {
-    const empty = document.createElement('span');
-    empty.className = 'region-hit-chip region-hit-empty';
-    empty.textContent = '已圈选空白区域';
-    info.append(empty);
+    info.append(bar);
     return;
   }
-  const shown = list.slice(0, 8);
-  for (const item of shown) {
-    const chip = document.createElement('span');
-    const kind = item.tag === 'text' ? 'text'
-      : (item.tag === 'line' || item.tag === 'polyline') ? 'line'
-      : item.tag === 'image' ? 'image' : 'shape';
-    chip.className = `region-hit-chip region-hit-${kind}`;
-    chip.textContent = item.tag === 'text' && item.text
-      ? `文字「${item.text.slice(0, 14)}」`
-      : tagLabel(item.tag);
-    info.append(chip);
+
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'region-hit-toggle';
+  toggle.setAttribute('aria-expanded', 'false');
+  toggle.textContent = '明细 ▾';
+  bar.append(toggle);
+
+  const details = document.createElement('div');
+  details.className = 'region-hit-details';
+  details.hidden = true;
+
+  const textRows = [];
+  const nonTextItems = [];
+  for (const item of list) {
+    if (item.tag === 'text' && item.text) textRows.push(item.text);
+    else nonTextItems.push(item);
   }
-  if (list.length > shown.length) {
-    const more = document.createElement('span');
-    more.className = 'region-hit-chip region-hit-more';
-    more.textContent = `+${list.length - shown.length}`;
-    info.append(more);
+  for (const txt of textRows) {
+    const row = document.createElement('div');
+    row.className = 'region-hit-detail-row';
+    const label = document.createElement('span');
+    label.className = 'region-hit-detail-label';
+    label.textContent = `「${txt.slice(0, 22)}」`;
+    const meta = document.createElement('span');
+    meta.className = 'region-hit-detail-meta';
+    meta.textContent = '文字';
+    row.append(label, meta);
+    details.append(row);
   }
+  for (const [labelText, count] of summarizeRegionGroups(nonTextItems)) {
+    const row = document.createElement('div');
+    row.className = 'region-hit-detail-row';
+    const label = document.createElement('span');
+    label.className = 'region-hit-detail-label';
+    label.textContent = labelText;
+    const meta = document.createElement('span');
+    meta.className = 'region-hit-detail-meta';
+    meta.textContent = `×${count}`;
+    row.append(label, meta);
+    details.append(row);
+  }
+
+  toggle.onclick = () => {
+    const nextHidden = !details.hidden;
+    details.hidden = nextHidden;
+    toggle.setAttribute('aria-expanded', String(!nextHidden));
+    toggle.textContent = nextHidden ? '明细 ▾' : '收起 ▴';
+    if (rect && !$('#regionDialog').hidden && typeof positionFloating === 'function') {
+      const preview = $('#preview').getBoundingClientRect();
+      positionFloating($('#regionDialog'), {
+        left: preview.left + rect.x * preview.width,
+        top: preview.top + rect.y * preview.height,
+        bottom: preview.top + (rect.y + rect.h) * preview.height
+      });
+    }
+  };
+
+  info.append(bar, details);
 }
 
 function showRegionDialogWithHits(options = {}) {
@@ -193,13 +265,9 @@ function showRegionDialogWithHits(options = {}) {
   const textTargets = (pendingTargets || []).filter(t => t.tag === 'text');
   $('#regionRewriteLabel').hidden = textTargets.length === 0;
   if ($('#regionRewriteText')) {
-    if (textTargets.length) {
-      const names = textTargets.map(t => t.text ? `「${t.text.slice(0, 12)}」` : '文字');
-      const scope = names.slice(0, 3).join('、') + (names.length > 3 ? ` 等 ${textTargets.length} 处` : '');
-      $('#regionRewriteText').textContent = `允许模型改写选中文字（${scope}）`;
-    } else {
-      $('#regionRewriteText').textContent = '允许模型改写选中文字';
-    }
+    $('#regionRewriteText').textContent = textTargets.length
+      ? `允许模型改写上述 ${textTargets.length} 处文字`
+      : '允许模型改写选中文字';
   }
   $('#regionDialog').hidden = false;
   if ($('#microEditBar')) $('#microEditBar').classList.remove('contextual-active');

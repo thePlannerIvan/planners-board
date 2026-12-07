@@ -630,7 +630,7 @@ function updateToolbarSelection() {
 
   const countBadge = $('#multiSelectBadge');
   countBadge.hidden = !isMulti;
-  countBadge.textContent = isMulti ? String(selectedEls.length) : '';
+  countBadge.textContent = isMulti ? `已选 ${selectedEls.length} 项` : '';
   if (isMulti) countBadge.title = `已选中 ${selectedEls.length} 个元素`;
 
   for (const id of ['fontDecBtn', 'fontSizeLabel', 'fontIncBtn', 'fontBoldBtn', 'textColorBtn']) {

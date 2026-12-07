@@ -1,9 +1,4 @@
 /* Core transport, bridge connection, capability probes, asset cache, and event-driven host sync. */
-if (!document.body.hasAttribute('data-ds-dark-theme') && window.matchMedia
-    && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-  document.body.setAttribute('data-ds-dark-theme', '');
-}
-
 const $ = s => document.querySelector(s);
 const uid = () => ((window.crypto && crypto.randomUUID)
   ? crypto.randomUUID()

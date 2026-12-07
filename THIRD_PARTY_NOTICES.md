@@ -11,7 +11,3 @@
    - Upstream: https://github.com/vega/vega, https://github.com/vega/vega-lite
    - License: BSD 3-Clause License
    - Copyright: Interactive Data Lab, University of Washington
-
-3. **DSH Design Tokens** (inlined by `scripts/lib/workbench_html_builder.py` at build time when present in `planners-review-core`)
-   - Upstream: DeepSeek / `planners-review-core`
-   - License: MIT License

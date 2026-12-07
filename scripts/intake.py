@@ -20,7 +20,8 @@ if str(SCRIPTS_DIR) not in sys.path:
 from board_store import CONTENT_REL, MANIFEST_REL, SOURCE_ASSETS_REL, VIEW, ensure as ensure_store
 from lib.canvas_frame import Canvas
 from lib.common import image_dimensions, node_binary, sha256_bytes, sha256_file
-from lib.planners_modules import module_script
+from lib.doc_assets import default_manifest_path, validate_doc_assets_manifest
+from lib.planners_modules import module_script, resolve_module
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -405,6 +406,14 @@ def _parse_plain_markdown(normalized_text, source_manifest, normalized_source_pa
     }
 
 
+def _format_validator_errors(errors, fallback=""):
+    summary = "; ".join(
+        f"[{e.get('code', 'error')}] {e.get('message', '')}".strip()
+        for e in (errors or [])
+    )
+    return summary or fallback
+
+
 def _run_node_validator(cli_path, args, label):
     proc = subprocess.run([node_binary(), str(cli_path), *args], capture_output=True, text=True)
     raw = (proc.stdout or "").strip()
@@ -416,11 +425,7 @@ def _run_node_validator(cli_path, args, label):
     except ValueError as exc:
         raise ValueError(f"{label} returned non-JSON output: {raw[:400]}") from exc
     if proc.returncode != 0 or not receipt.get("valid"):
-        errors = receipt.get("errors") or []
-        summary = "; ".join(
-            f"[{e.get('code', 'error')}] {e.get('message', '')}".strip()
-            for e in errors
-        ) or (proc.stderr or raw)
+        summary = _format_validator_errors(receipt.get("errors"), fallback=(proc.stderr or raw))
         raise ValueError(f"{label} rejected input: {summary}")
     return receipt
 
@@ -466,11 +471,7 @@ def validate_sibling_fact_audit(source_path, source_bytes, *, required=False):
 
 def validate_sibling_assets_manifest(source_path, *, required=False):
     """Verify sibling <doc>.assets.json (doc-assets/1) alongside by-page.md."""
-    manifest_path = (
-        source_path.with_suffix(".assets.json")
-        if source_path.suffix
-        else Path(f"{source_path}.assets.json")
-    )
+    manifest_path = default_manifest_path(source_path)
     if not manifest_path.is_file():
         if required:
             raise ValueError(
@@ -478,12 +479,25 @@ def validate_sibling_assets_manifest(source_path, *, required=False):
             )
         return {"present": False}
 
-    assets_cli = module_script("planners-note", "scripts/planners-note.mjs")
-    _run_node_validator(
-        assets_cli,
-        ["validate-assets", str(source_path), "--manifest", str(manifest_path)],
-        f"doc-assets/1 ({manifest_path.name})",
-    )
+    try:
+        resolve_module("planners-note")
+        has_note = True
+    except ValueError:
+        has_note = False
+
+    label = f"doc-assets/1 ({manifest_path.name})"
+    if has_note:
+        assets_cli = module_script("planners-note", "scripts/planners-note.mjs")
+        _run_node_validator(
+            assets_cli,
+            ["validate-assets", str(source_path), "--manifest", str(manifest_path)],
+            label,
+        )
+    else:
+        receipt = validate_doc_assets_manifest(source_path, manifest_path)
+        if not receipt.get("valid"):
+            summary = _format_validator_errors(receipt.get("errors"))
+            raise ValueError(f"{label} rejected input: {summary}")
     manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
     return {
         "present": True,
