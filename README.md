@@ -126,7 +126,7 @@ playwright install chromium
 - **统一 `N >= 1` 无分支主线 + `SVG IR`**：单页视觉图（`N = 1`）与多页提案（`N > 1`）共用 `slides/<page_key>.svg` 作为唯一矢量真源。
 - **可插拔视觉插槽与 `Surface Grammar` 同源换肤**：内置基于 `elkjs` 的 `diagram` 插槽（`anchored` / `elk`）与基于 `Vega-Lite` 的 `chart` 插槽（5 种预设统计图），通过 `tokens.css` 与手写画布同步换肤。
 - **双守卫与释放几何坐标**：`Text Guard` 与 `Asset Guard` 保护确认稿正文、工作台改字及冻结资产不被模型静默覆盖，同时释放 `x` / `y` / `transform` 坐标支持自由重排。
-- **公共模组解析**：`scripts/lib/planners_modules.py` 按 `$PLANNERS_MODULES_HOME`、兄弟目录或用户目录只读解析 `planners-review-core` 与 `planners-fact-check`（不自动克隆）。
+- **公共模组解析**：`scripts/lib/planners_modules.py` 按 `$PLANNERS_MODULES_HOME`、兄弟/分类目录、`~/.planners-modules` 与标准运行时技能目录（`~/.agents|~/.codex|~/.claude|~/.gemini/config/skills`）只读解析 `planners-review-core` 与 `planners-fact-check`（不自动克隆）。
 - **核心术语与裁决**：词表见 [GLOSSARY.md](GLOSSARY.md)，架构决策记录见 `docs/adr/0001..0008.md`，后端名片见 [review-backend.json](review-backend.json)。
 
 ### 深模块 CLI（`python3 scripts/board.py <subcmd>`）

@@ -3,7 +3,7 @@
 ## 1. 统一 `N >= 1` 接收与定调
 
 - **单一入口与多源输入**：`python3 scripts/board.py init` 统一承接单页商业图（`N = 1`）与多页商业 Deck（`N > 1`），支持指定任意画幅（默认 `1920×1080`）：
-  - **上游纯净 Markdown 逐页稿（`by-page.md`）**：自动校验 `fact-audit.json` 通过状态与 `by-page.assets.json` 图片完整性，绑定受保护正文（`copy_confirmed: true`）与来源资产。交付前若调整了数字、主体或限定条件，调用 `planners-fact-check` 复核受影响页。
+  - **上游纯净 Markdown 逐页稿（`by-page.md`）**：自动经 `planners-fact-check` 的 `fact-check.mjs gate` 校验严格 `fact-audit/1.1.0`（含原始字节 SHA-256 一致性）与 `by-page.assets.json` 图片完整性，绑定受保护正文（`copy_confirmed: true`）与来源资产。交付前若调整了数字、主体或限定条件，调用 `planners-fact-check` 复核受影响页。
   - **直接材料 / 图片目录 / 一句话需求**：Markdown、DOCX、平铺图片目录或 `--title` 直接规整进 `page_content.json` 与 `source_assets.json`；多源复杂研究需先建立来源台账时委派 `planners-bypage`。
 - **`Deck Blueprint` 视觉节奏与母版锁定**：开画前锁定风格领词、整套主辅色阶、字阶与逐页「密度模式 × 视觉焦点 × 插槽选型」；多章节并行委派子代理前，先锁定重复页型（如幕序页、双栏对比页）的共用 `Golden Layout` 骨架；`N = 1` 自然收束为一句话定调（风格、焦点与插槽选型）。
 

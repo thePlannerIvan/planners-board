@@ -148,11 +148,28 @@ class CoreSkeletonAndIntakeTests(unittest.TestCase):
 
 
 def _write_valid_bypage_bundle(planners_dir):
+    if str(SCRIPTS_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS_DIR))
+    from lib.common import node_binary
+    from lib.planners_modules import module_script
+
+    fact_check_cli = module_script("planners-fact-check", "scripts/fact-check.mjs")
+    node = node_binary()
+
     assets_dir = planners_dir / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
+    sources_dir = planners_dir / "sources"
+    sources_dir.mkdir(parents=True, exist_ok=True)
+
     img_bytes = _png_bytes()
     img_path = assets_dir / "evidence.png"
     img_path.write_bytes(img_bytes)
+
+    survey_path = sources_dir / "survey.md"
+    survey_path.write_text(
+        "调研样本 120 人中 78 人愿意复购，占比 65%。\n消费者调研报告 P12（2026-11）。\n",
+        encoding="utf-8",
+    )
 
     by_page = planners_dir / "by-page.md"
     by_page_text = (
@@ -171,36 +188,82 @@ def _write_valid_bypage_bundle(planners_dir):
     by_page.write_text(by_page_text, encoding="utf-8")
 
     source_index_path = planners_dir / "source-index.json"
-    source_index = {
-        "contract_version": "source-index/2.1.0",
-        "source_root": ".",
-        "index_sha256": None,
-        "sources": [],
-        "blind_spots": [],
-    }
-    stamped_sha = _sha256_bytes(
-        json.dumps(source_index, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    for cmd in (
+        [node, str(fact_check_cli), "ledger", "init", str(source_index_path), "--source-root", "sources"],
+        [
+            node, str(fact_check_cli), "ledger", "register", str(source_index_path),
+            "--id", "src-survey", "--path", "survey.md", "--kind", "document",
+            "--role", "消费者调研一手报告", "--provenance", "primary", "--stamp",
+        ],
+    ):
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise AssertionError(f"{cmd} failed:\n{proc.stdout}\n{proc.stderr}")
+    source_index = json.loads(source_index_path.read_text(encoding="utf-8"))
+
+    surface_path = planners_dir / "surface.json"
+    surf_proc = subprocess.run(
+        [node, str(fact_check_cli), "surface", str(by_page), "--source-index", str(source_index_path), "--out", str(surface_path)],
+        capture_output=True,
+        text=True,
     )
-    source_index["index_sha256"] = stamped_sha
-    source_index_path.write_text(json.dumps(source_index, ensure_ascii=False, indent=2), encoding="utf-8")
+    if surf_proc.returncode != 0:
+        raise AssertionError(f"surface failed:\n{surf_proc.stdout}\n{surf_proc.stderr}")
+    surface_doc = json.loads(surface_path.read_text(encoding="utf-8"))
+
+    suspects = [
+        {
+            "id": "s1",
+            "surface": "占比 65%",
+            "kind": "miscalc",
+            "class": "derived",
+            "check": {
+                "op": "pct",
+                "numerator": 78,
+                "denominator": 120,
+                "reported": "65%",
+                "recomputed": "65%",
+                "agrees": True,
+            },
+            "evidence": {"source_id": "src-survey", "anchor": {"kind": "line", "value": "1"}},
+            "verdict": "correct",
+            "decided_by": "agent",
+            "location": {"page": 1, "line": 10},
+            "finding": "78/120=65%",
+        }
+    ]
+    for u in surface_doc.get("unmatched_in_sources") or []:
+        suspects.append(
+            {
+                "id": u["id"],
+                "surface_id": u["id"],
+                "surface": str(u["surface"]),
+                "kind": "unsourced",
+                "class": "non_factual",
+                "verdict": "correct",
+                "decided_by": "agent",
+                "note": "测试夹具结构/版式编号",
+            }
+        )
 
     audit_path = planners_dir / "fact-audit.json"
     audit_payload = {
-        "contract_version": "fact-audit/1.0.0",
+        "contract_version": "fact-audit/1.1.0",
         "artifact": {"path": "by-page.md", "sha256": _sha256_bytes(by_page_text.encode("utf-8"))},
-        "source_index": {"path": "source-index.json", "index_sha256": stamped_sha, "read_at": "2026-11-29"},
+        "surface": {
+            "path": "surface.json",
+            "sha256": surface_doc["surface_sha256"],
+            "unmatched_count": len(surface_doc.get("unmatched_in_sources") or []),
+        },
+        "source_index": {
+            "path": "source-index.json",
+            "index_sha256": source_index["index_sha256"],
+            "read_at": "2026-12-07",
+        },
         "checker": "test-checker",
+        "checked_at": "2026-12-07",
         "blind_spots": [],
-        "suspects": [
-            {
-                "id": "s1",
-                "surface": "占比 65%",
-                "kind": "miscalc",
-                "class": "derived",
-                "verdict": "correct",
-                "location": {"page": 1},
-            }
-        ],
+        "suspects": suspects,
     }
     audit_path.write_text(json.dumps(audit_payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -225,6 +288,8 @@ def _write_valid_bypage_bundle(planners_dir):
         "by_page_text": by_page_text,
         "source_index_path": source_index_path,
         "source_index": source_index,
+        "surface_path": surface_path,
+        "surface_doc": surface_doc,
         "audit_path": audit_path,
         "audit_payload": audit_payload,
         "assets_manifest_path": assets_manifest_path,
@@ -234,32 +299,67 @@ def _write_valid_bypage_bundle(planners_dir):
 
 class BypageIntakeGateTests(unittest.TestCase):
     def test_valid_bypage_succeeds_and_invalid_audit_or_assets_block(self):
+        intake_source = (SCRIPTS_DIR / "intake.py").read_text(encoding="utf-8")
+        self.assertIn("scripts/fact-check.mjs", intake_source, "intake.py must invoke unified scripts/fact-check.mjs")
+        self.assertNotIn("validate-fact-audit.mjs", intake_source, "intake.py must not invoke legacy validate-fact-audit.mjs")
+
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             bundle = _write_valid_bypage_bundle(root / ".planners")
             proj_ok = root / "proj-ok"
             res = _run_cli("init", str(proj_ok), "--source", str(bundle["by_page"]))
-            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             out = json.loads(res.stdout)
             self.assertTrue(out["upstream"]["fact_audit"]["present"])
             self.assertTrue(out["upstream"]["assets_manifest"]["present"])
 
-            # 1) Blocking verdict in fact-audit.json blocks init
-            bad_audit = json.loads(bundle["audit_path"].read_text(encoding="utf-8"))
+            # 0) Sibling surface.json fallback when audit.surface.path is null/omitted
+            audit_no_surf_path = json.loads(json.dumps(bundle["audit_payload"]))
+            audit_no_surf_path["surface"]["path"] = None
+            bundle["audit_path"].write_text(json.dumps(audit_no_surf_path, ensure_ascii=False, indent=2), encoding="utf-8")
+            res_surf_fallback = _run_cli("init", str(root / "proj-surf-fallback"), "--source", str(bundle["by_page"]))
+            self.assertEqual(res_surf_fallback.returncode, 0, res_surf_fallback.stdout + res_surf_fallback.stderr)
+
+            # 1) Legacy fact-audit/1.0.0 is strictly rejected (retired_fact_audit_contract)
+            legacy_audit = json.loads(json.dumps(bundle["audit_payload"]))
+            legacy_audit["contract_version"] = "fact-audit/1.0.0"
+            bundle["audit_path"].write_text(json.dumps(legacy_audit, ensure_ascii=False, indent=2), encoding="utf-8")
+            res_legacy = _run_cli("init", str(root / "proj-legacy-1-0"), "--source", str(bundle["by_page"]))
+            self.assertNotEqual(res_legacy.returncode, 0)
+            self.assertIn("retired_fact_audit_contract", res_legacy.stdout + res_legacy.stderr)
+
+            # 2) Illegal empty source-index (sources: []) blocks init via gate
+            bundle["audit_path"].write_text(json.dumps(bundle["audit_payload"], ensure_ascii=False, indent=2), encoding="utf-8")
+            empty_src = json.loads(json.dumps(bundle["source_index"]))
+            empty_src["sources"] = []
+            bundle["source_index_path"].write_text(json.dumps(empty_src, ensure_ascii=False, indent=2), encoding="utf-8")
+            res_empty_src = _run_cli("init", str(root / "proj-empty-sources"), "--source", str(bundle["by_page"]))
+            self.assertNotEqual(res_empty_src.returncode, 0)
+            self.assertIn("source_index_invalid", res_empty_src.stdout + res_empty_src.stderr)
+            bundle["source_index_path"].write_text(json.dumps(bundle["source_index"], ensure_ascii=False, indent=2), encoding="utf-8")
+
+            # 3) Blocking verdict in fact-audit.json blocks init
+            bad_audit = json.loads(json.dumps(bundle["audit_payload"]))
             bad_audit["suspects"][0]["verdict"] = "confirmed"
+            bad_audit["suspects"][0]["note"] = "需改回 65%"
             bundle["audit_path"].write_text(json.dumps(bad_audit, ensure_ascii=False, indent=2), encoding="utf-8")
             res_bad_verdict = _run_cli("init", str(root / "proj-bad-verdict"), "--source", str(bundle["by_page"]))
             self.assertNotEqual(res_bad_verdict.returncode, 0)
             self.assertIn("confirmed", res_bad_verdict.stdout + res_bad_verdict.stderr)
 
-            # Restore valid audit, tamper by-page.md hash
+            # 4) Raw-byte SHA-256 parity: inserting legacy anchor comment or editing text both trigger artifact_changed
             bundle["audit_path"].write_text(json.dumps(bundle["audit_payload"], ensure_ascii=False, indent=2), encoding="utf-8")
+            bundle["by_page"].write_text(bundle["by_page_text"] + "<!-- b:abc123 -->\n", encoding="utf-8")
+            res_anchor_sha = _run_cli("init", str(root / "proj-anchor-sha"), "--source", str(bundle["by_page"]))
+            self.assertNotEqual(res_anchor_sha.returncode, 0)
+            self.assertIn("artifact_changed", res_anchor_sha.stdout + res_anchor_sha.stderr)
+
             bundle["by_page"].write_text(bundle["by_page_text"] + "\n新增未审计。\n", encoding="utf-8")
             res_bad_sha = _run_cli("init", str(root / "proj-bad-sha"), "--source", str(bundle["by_page"]))
             self.assertNotEqual(res_bad_sha.returncode, 0)
             self.assertIn("artifact_changed", res_bad_sha.stdout + res_bad_sha.stderr)
 
-            # Restore by-page.md, tamper asset sha256 in by-page.assets.json
+            # 5) Restore by-page.md, tamper asset sha256 in by-page.assets.json
             bundle["by_page"].write_text(bundle["by_page_text"], encoding="utf-8")
             bad_assets = json.loads(bundle["assets_manifest_path"].read_text(encoding="utf-8"))
             bad_assets["assets"][0]["sha256"] = "0" * 64

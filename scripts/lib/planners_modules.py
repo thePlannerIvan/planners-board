@@ -1,21 +1,42 @@
 """只读公共模组解析器（planners-review-core 与 planners-fact-check）。"""
+from __future__ import annotations
+
 import os
 import sys
 from pathlib import Path
 
+CHECK_REQUIRED_MODULES: tuple[str, ...] = ("planners-review-core", "planners-fact-check")
+CHECK_OPTIONAL_MODULES: tuple[str, ...] = ()
+
+# === CANONICAL PLANNERS-MODULES ENGINE (DO NOT EDIT PER-SKILL) ===
 REPO_OWNER = "thePlannerIvan"
+RUNTIME_SKILL_ROOTS: tuple[str, ...] = (
+    ".agents/skills",
+    ".codex/skills",
+    ".claude/skills",
+    ".gemini/config/skills",
+)
+
+
+def _find_skill_root(start: Path) -> Path:
+    current = start.resolve()
+    for candidate in (current, *current.parents):
+        if (candidate / "SKILL.md").is_file():
+            return candidate
+    return current.parents[1] if len(current.parents) > 1 else current
+
 
 HERE = Path(__file__).resolve().parent
-SKILL_ROOT = HERE.parent.parent
+SKILL_ROOT = _find_skill_root(HERE)
 SKILLS_ROOT = SKILL_ROOT.parent
 REPO_ROOT = SKILLS_ROOT.parent
 
 
-def _is_category_dir(path):
+def _is_category_dir(path: Path) -> bool:
     return path.is_dir() and len(path.name) >= 3 and path.name[:2].isdigit() and path.name[2] == "-"
 
 
-def repo_categories(repo_root=None):
+def repo_categories(repo_root: Path | str | None = None) -> list[Path]:
     root = REPO_ROOT if repo_root is None else Path(repo_root)
     try:
         return sorted(p for p in root.iterdir() if _is_category_dir(p))
@@ -23,9 +44,9 @@ def repo_categories(repo_root=None):
         return []
 
 
-def _dedupe_paths(paths):
-    seen = set()
-    ordered = []
+def _dedupe_paths(paths: list[Path | None]) -> list[Path]:
+    seen: set[str] = set()
+    ordered: list[Path] = []
     for path in paths:
         if path is None:
             continue
@@ -36,14 +57,28 @@ def _dedupe_paths(paths):
     return ordered
 
 
-def module_candidates(name, *, env=None, home=None, skills_root=None, repo_root=None):
+def _resolve_home(env_map: dict[str, str] | os._Environ[str], home: Path | str | None) -> Path:
+    if home is not None:
+        return Path(home)
+    env_home = (env_map.get("HOME") or env_map.get("USERPROFILE") or "").strip()
+    return Path(env_home) if env_home else Path.home()
+
+
+def module_candidates(
+    name: str,
+    *,
+    env: dict[str, str] | os._Environ[str] | None = None,
+    home: Path | str | None = None,
+    skills_root: Path | str | None = None,
+    repo_root: Path | str | None = None,
+) -> list[Path]:
     env_map = os.environ if env is None else env
-    home_dir = Path.home() if home is None else Path(home)
+    home_dir = _resolve_home(env_map, home)
     explicit_roots = skills_root is not None or repo_root is not None
     eff_skills_root = SKILLS_ROOT if skills_root is None else Path(skills_root)
     eff_repo_root = REPO_ROOT if repo_root is None else Path(repo_root)
 
-    candidates = []
+    candidates: list[Path] = []
 
     modules_home = (env_map.get("PLANNERS_MODULES_HOME") or "").strip()
     if modules_home:
@@ -65,13 +100,13 @@ def module_candidates(name, *, env=None, home=None, skills_root=None, repo_root=
     else:
         candidates.append(home_dir / ".planners-modules" / name)
 
-    for runtime_rel in (".agents/skills", ".codex/skills", ".claude/skills"):
+    for runtime_rel in RUNTIME_SKILL_ROOTS:
         candidates.append(home_dir / runtime_rel / name)
 
     return _dedupe_paths(candidates)
 
 
-def module_not_found(name, candidates):
+def module_not_found(name: str, candidates: list[Path]) -> ValueError:
     install_cmd = f"npx skills add https://github.com/{REPO_OWNER}/{name} --skill {name}"
     searched = "\n  ".join(str(path) for path in candidates)
     return ValueError(
@@ -81,7 +116,14 @@ def module_not_found(name, candidates):
     )
 
 
-def resolve_module(name, *, env=None, home=None, skills_root=None, repo_root=None):
+def resolve_module(
+    name: str,
+    *,
+    env: dict[str, str] | os._Environ[str] | None = None,
+    home: Path | str | None = None,
+    skills_root: Path | str | None = None,
+    repo_root: Path | str | None = None,
+) -> Path:
     candidates = module_candidates(
         name,
         env=env,
@@ -90,12 +132,20 @@ def resolve_module(name, *, env=None, home=None, skills_root=None, repo_root=Non
         repo_root=repo_root,
     )
     for candidate in candidates:
-        if candidate.exists():
+        if candidate.is_dir():
             return candidate
     raise module_not_found(name, candidates)
 
 
-def module_script(name, rel_path, *, env=None, home=None, skills_root=None, repo_root=None):
+def module_script(
+    name: str,
+    rel_path: str,
+    *,
+    env: dict[str, str] | os._Environ[str] | None = None,
+    home: Path | str | None = None,
+    skills_root: Path | str | None = None,
+    repo_root: Path | str | None = None,
+) -> Path:
     path = resolve_module(
         name,
         env=env,
@@ -108,10 +158,30 @@ def module_script(name, rel_path, *, env=None, home=None, skills_root=None, repo
     return path
 
 
-if __name__ == "__main__":
-    if "--check" in sys.argv:
-        for module in ("planners-review-core", "planners-fact-check"):
+def _main(argv: list[str]) -> int:
+    if "--help" in argv or "-h" in argv:
+        print(
+            "用法：python3 planners_modules.py --check\n\n"
+            "只读解析并校验当前 Skill 所需的公共模组（不自动克隆安装）。\n"
+            "搜索顺序：$PLANNERS_MODULES_HOME → 祖先/分类目录 → $PLANNERS_MODULES_INSTALL_DIR (~/.planners-modules) → ~/.agents|~/.codex|~/.claude|~/.gemini/config/skills"
+        )
+        return 0
+    if "--check" in argv:
+        ok = True
+        for module in CHECK_REQUIRED_MODULES:
             try:
-                print("✓ " + module + " → " + str(resolve_module(module)))
+                print(f"✓ {module} → {resolve_module(module)}")
             except ValueError as error:
-                print("✗ " + module + "：" + str(error).splitlines()[0])
+                ok = False
+                print(f"✗ {module}：{str(error).splitlines()[0]}")
+        for module in CHECK_OPTIONAL_MODULES:
+            try:
+                print(f"✓ {module}（可选增强）→ {resolve_module(module)}")
+            except ValueError:
+                print(f"- {module}（可选增强，未安装；按需跳过）")
+        return 0 if ok else 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main(sys.argv[1:]))

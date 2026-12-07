@@ -431,7 +431,7 @@ def _run_node_validator(cli_path, args, label):
 
 
 def validate_sibling_fact_audit(source_path, source_bytes, *, required=False):
-    """Verify sibling fact-audit.json via planners-fact-check gate (required for by-page.md)."""
+    """Verify sibling fact-audit.json (fact-audit/1.1.0) via planners-fact-check gate."""
     audit_path = source_path.parent / "fact-audit.json"
     if not audit_path.is_file():
         if required:
@@ -441,14 +441,30 @@ def validate_sibling_fact_audit(source_path, source_bytes, *, required=False):
             )
         return {"present": False}
 
-    gate_cli = module_script("planners-fact-check", "scripts/validate-fact-audit.mjs")
-    _run_node_validator(gate_cli, [str(audit_path), "--gate"], f"planners-fact-check ({audit_path.name})")
+    gate_cli = module_script("planners-fact-check", "scripts/fact-check.mjs")
+    gate_args = ["gate", str(audit_path)]
+    try:
+        pre_audit = json.loads(audit_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pre_audit = None
+    if isinstance(pre_audit, dict):
+        surf = pre_audit.get("surface")
+        has_surf_path = isinstance(surf, dict) and bool(str(surf.get("path") or "").strip())
+        sibling_surface = audit_path.parent / "surface.json"
+        if not has_surf_path and sibling_surface.is_file():
+            gate_args.extend(["--surface", str(sibling_surface)])
+    _run_node_validator(gate_cli, gate_args, f"planners-fact-check ({audit_path.name})")
 
     audit = json.loads(audit_path.read_text(encoding="utf-8"))
+    if audit.get("contract_version") != "fact-audit/1.1.0":
+        raise ValueError(
+            f"Sibling fact-audit.json must use contract_version 'fact-audit/1.1.0' "
+            f"(got {audit.get('contract_version')!r})"
+        )
     expected_sha = sha256_bytes(source_bytes)
     if (audit.get("artifact") or {}).get("sha256") != expected_sha:
         raise ValueError(
-            f"Sibling fact-audit.json does not bind current {source_path.name} (sha256 mismatch); "
+            f"Sibling fact-audit.json does not bind current {source_path.name} (raw-byte sha256 mismatch); "
             "re-run planners-fact-check before initializing planners-board"
         )
     blocking = [
