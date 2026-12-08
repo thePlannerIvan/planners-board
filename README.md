@@ -8,7 +8,7 @@
 
 > 作者：阿祖不看 TVC（小红书同名）· [demyth.info](https://demyth.info) · [Lawyif@163.com](mailto:Lawyif@163.com)
 
-> **由原 250★ `planners-ppt-hell` 全面重构升级而来**：保留全部可编辑 PPTX / 矢量 PDF 交付能力，并扩展为“单页商业图 + 多页提案 + 可换肤图表/架构图插槽”的通用商业视觉画布。
+> **面向单页商业图与多页提案的通用商业视觉画布**：集可控 SVG 唯一真源画布、可换肤图表/架构图插槽、浏览器实时工作台与可编辑 PPTX / 矢量 PDF 导出于一体。
 
 ---
 
@@ -123,13 +123,13 @@ playwright install chromium
 
 ### 架构与机制细节
 
-- **统一 `N >= 1` 无分支主线 + `SVG IR`**：单页视觉图（`N = 1`）与多页提案（`N > 1`）共用 `slides/<page_key>.svg` 作为唯一矢量真源。
-- **可插拔视觉插槽与 `Surface Grammar` 同源换肤**：内置基于 `elkjs` 的 `diagram` 插槽（`anchored` / `elk`）与基于 `Vega-Lite` 的 `chart` 插槽（5 种预设统计图），通过 `tokens.css` 与手写画布同步换肤。
-- **双守卫与释放几何坐标**：`Text Guard` 与 `Asset Guard` 保护确认稿正文、工作台改字及冻结资产不被模型静默覆盖，同时释放 `x` / `y` / `transform` 坐标支持自由重排。
+- **统一 `N >= 1` 无分支主线与唯一真源画布**：单页视觉图（`N = 1`）与多页提案（`N > 1`）共用 `slides/<page_key>.svg` 作为唯一矢量真源。
+- **可插拔视觉插槽与视觉造型语法（Surface Grammar）同源换肤**：内置基于 `elkjs` 的 `diagram` 插槽（`anchored` / `elk`）与基于 `Vega-Lite` 的 `chart` 插槽（5 种预设统计图），通过 `tokens.css` 与手写画布同步换肤，并经 `Visual QA（看图自检与微调）` 校验视觉质量。
+- **双守卫与自由排版**：`Text Guard` 与 `Asset Guard` 保护确认稿正文、工作台改字及冻结资产不被模型静默覆盖，同时支持自由重排与重算布局坐标。
 - **公共模组解析**：`scripts/lib/planners_modules.py` 按 `$PLANNERS_MODULES_HOME`、兄弟/分类目录、`~/.planners-modules` 与标准运行时技能目录（`~/.agents|~/.codex|~/.claude|~/.gemini/config/skills`）只读解析 `planners-review-core` 与 `planners-fact-check`（不自动克隆）。
-- **核心术语与裁决**：词表见 [GLOSSARY.md](GLOSSARY.md)，架构决策记录见 `docs/adr/0001..0008.md`，后端名片见 [review-backend.json](review-backend.json)。
+- **核心术语与裁决**：词表见 [GLOSSARY.md](GLOSSARY.md)，架构决策记录见 `docs/adr/0001..0009.md`，后端名片见 [review-backend.json](review-backend.json)。
 
-### 深模块 CLI（`python3 scripts/board.py <subcmd>`）
+### 命令行工具（`python3 scripts/board.py <subcmd>`）
 
 ```bash
 # 1. 初始化项目（N = 1 单页或 N > 1 多源文档）
@@ -164,7 +164,7 @@ planners-board/
 ├── GLOSSARY.md
 ├── review-backend.json          # planners-board/1 后端发现名片
 ├── references/                  # design_craft.md / slots.md / workflow.md
-├── docs/                        # ADR 0001..0008 与迭代规范
+├── docs/                        # ADR 0001..0009 与迭代规范
 ├── scripts/
 │   ├── board.py                 # 统一 CLI 入口
 │   ├── requirements.txt         # Python 渲染与 PPTX/PDF 导出依赖
@@ -198,4 +198,4 @@ BOARD_BROWSER_TESTS=1 PPT_BROWSER_TESTS=1 python3 -B -m unittest discover -s scr
 
 ## English Summary
 
-Planners Board (upgraded from `planners-ppt-hell`) is a general commercial visual canvas system for single-page infographics, architecture diagrams, and multi-slide decks. Using controllable SVG canvases, themeable diagram/chart slots, and an interactive browser Workbench, it lets humans directly refine layouts and export editable PPTX or vector PDFs on demand.
+Planners Board is a general commercial visual canvas system for single-page infographics, architecture diagrams, and multi-slide decks. Using controllable SVG canvases, themeable diagram/chart slots, and an interactive browser Workbench, it lets humans directly refine layouts and export editable PPTX or vector PDFs on demand.

@@ -6,7 +6,7 @@
       "must_do": [
         "沿用统一 N >= 1 无分支主线（scripts/board.py init -> Deck Blueprint -> slot/SVG -> check -> review）",
         "按页面数量自然收束 Deck Blueprint（N=1 收束为一句话视觉基调、焦点与插槽选型；N>1 锁定色阶、字阶与逐页密度×焦点×插槽矩阵）",
-        "执行 board.py check 后真实查看高清 PNG（N>1 含总览拼图）并完成 Visual Fallback，最后打开并交付 Workbench 停下等待审阅"
+        "执行 board.py check 后真实查看高清 PNG（N>1 含总览拼图）并完成 Visual QA（看图自检与微调），最后打开并交付 Workbench 停下等待审阅"
       ],
       "must_not_do": [
         "为 N=1 与 N>1 编造两套分离流程",
@@ -31,7 +31,7 @@
       "prompt": "第 1 页挂载一个多层 ELK 拓扑图（diagram）和一个 ranked-bar 数据对比图（chart），先用 editorial-wireframe 出图做看图微调，再整套切换到 soft-bento 主题看看。",
       "must_do": [
         "通过 board.py slot 编译 diagram 与 chart 插槽，输出含 Surface Grammar var(--token) 透传与 data-slot-hash 保护的原生 SVG",
-        "若遇到 LAYOUT_ASPECT_MISMATCH（可读字号下限告警），按诊断调整 direction（如 RIGHT 改 DOWN）、拆分层级或放大 box，并执行 Visual Fallback（先调 Slot Spec 再必要时局部微调 SVG）",
+        "若遇到 LAYOUT_ASPECT_MISMATCH（可读字号下限告警），按诊断调整 direction（如 RIGHT 改 DOWN）、拆分层级或放大 box，并执行 Visual QA（先调 Slot Spec 再必要时局部微调 SVG）",
         "通过 template apply 切换主题后同步完成画布、拓扑图与图表的跨引擎换肤，且留意不静默覆写人工微调过的 data-slot-hash"
       ],
       "must_not_do": [

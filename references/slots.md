@@ -1,4 +1,4 @@
-# 视觉插槽与看图保底（Slots & Visual Fallback）
+# 视觉插槽与看图自检（Slots & Visual QA）
 
 复杂拓扑连线与统计图表通过 `python3 scripts/board.py slot <diagram|chart>` 编译为原生 SVG `<g>` 注入画布，兼具开源布局精度与主题同源换肤能力。
 
@@ -56,10 +56,10 @@
   "unit": "%",
   "xTitle": "耗时占比 (%)",
   "xMax": 100,
-  "highlight": "插槽编译 + 保底微调",
+  "highlight": "插槽编译 + Visual QA 微调",
   "data": [
     {"label": "手工算椭圆交点", "value": 82},
-    {"label": "插槽编译 + 保底微调", "value": 26, "highlight": true}
+    {"label": "插槽编译 + Visual QA 微调", "value": 26, "highlight": true}
   ]
 }
 ```
@@ -143,11 +143,11 @@
 
 ## 2. 跨引擎换肤与保护机制
 
-- **零重编换肤（`var(--token)`）**：插槽输出全部消费 `var(--surface)`、`var(--ink)`、`var(--line)`、`var(--accent)`、`var(--font-sans)` 等造型变量，箭头使用显式旋转 `<polygon>`（零 `<marker>` 与 `<filter>`）。切换模板主题 `tokens.css` 后，画布、架构图与图表同步完成跨引擎换肤。
-- **脏哈希保护（`data-slot-hash`）**：插槽包裹在 `<g data-slot-id="..." data-slot-engine="..." data-slot-hash="...">` 内；若工作台或手改微调了插槽内容，重编时因哈希差异会暂停覆写并提示确认，避免误清人工精修（确认覆盖时传入 `--force`）。
-- **可读下限硬门禁（`LAYOUT_ASPECT_MISMATCH`）**：编译器按密度模式强制守住最小有效字号（`读 >= 12px`，`讲 >= 14px`）。遇到 `LAYOUT_ASPECT_MISMATCH` 时，按诊断中的缩放比与外接框提示切换 `direction`（如 `RIGHT` 改为 `DOWN`）、拆分层级或放大 `box`。
+- **零重编换肤（`var(--token)`）**：插槽输出全部消费 `var(--surface)`、`var(--ink)`、`var(--line)`、`var(--accent)`、`var(--font-sans)` 等视觉造型语法（Surface Grammar）变量，箭头使用显式旋转 `<polygon>`（零 `<marker>` 与 `<filter>`）。切换模板主题 `tokens.css` 后，画布、架构图与图表同步完成跨引擎换肤。
+- **哈希保护手改插槽（`data-slot-hash`）**：插槽包裹在 `<g data-slot-id="..." data-slot-engine="..." data-slot-hash="...">` 内；若工作台或手改微调了插槽内容，重编时因哈希差异会暂停覆写并提示确认，避免误清人工精修（确认覆盖时传入 `--force`）。
+- **可读下限门禁（`LAYOUT_ASPECT_MISMATCH`）**：编译器按密度模式强制守住最小有效字号（`读 >= 12px`，`讲 >= 14px`）。遇到 `LAYOUT_ASPECT_MISMATCH` 时，按诊断中的缩放比与外接框提示切换 `direction`（如 `RIGHT` 改为 `DOWN`）、拆分层级或放大 `box`。
 
-## 3. `Visual Fallback` 看图保底回路
+## 3. `Visual QA`（看图自检与微调）回路
 
 1. 调用 `slot` 编译并注入目标页面后，运行 `check` 生成高清 PNG（多页同步生成总览拼图）。
 2. 真实打开图片目检密度平衡、连线穿插与标签对齐。

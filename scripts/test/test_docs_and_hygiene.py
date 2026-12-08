@@ -74,7 +74,7 @@ class GlossaryAndAdrTests(unittest.TestCase):
             "Workbench",
             "Theme",
             "Golden Layout",
-            "Visual Fallback",
+            "Visual QA",
             "Instant Reskin",
             "Deferred Visual Audit",
             "Session Lease",
@@ -216,7 +216,7 @@ class DisclosedReferencesAndHygieneTests(unittest.TestCase):
             self.assertIn(keyword, craft, f"design_craft.md missing {keyword}")
 
         slots_doc = (refs_dir / "slots.md").read_text(encoding="utf-8")
-        for keyword in ("anchored", "elk", "ranked-bar", "line", "stacked-bar", "grouped-bar", "quadrant", "var(--", "data-slot-hash", "Visual Fallback"):
+        for keyword in ("anchored", "elk", "ranked-bar", "line", "stacked-bar", "grouped-bar", "quadrant", "var(--", "data-slot-hash", "Visual QA"):
             self.assertIn(keyword, slots_doc, f"slots.md missing {keyword}")
         json_blocks = re.findall(r"```json\s*\n(.*?)\n```", slots_doc, re.S)
         self.assertGreaterEqual(len(json_blocks), 7, "slots.md should include minimal JSON specs for anchored, elk, and 5 chart kinds")
@@ -265,7 +265,7 @@ class EvalsAndGatesTests(unittest.TestCase):
         joined = json.dumps(cases, ensure_ascii=False)
         for required_concept in (
             "Deck Blueprint",
-            "Visual Fallback",
+            "Visual QA",
             "Workbench",
             "Text Guard",
             "错别字",

@@ -21,19 +21,19 @@ _Avoid_: Widget, Plugin Box, Raw Image
 _Avoid_: Prompt, Render Config
 
 **Slot Adapter（插槽转接器）**:
-封装开源渲染内核的极薄无状态转换层，负责把 `Slot Spec` 与当前主题的 `Surface Grammar` 编译为兼容画布与导出的 SVG 片段或静帧资产。
+封装开源渲染内核的极薄无状态转换层，负责把 `Slot Spec` 与当前主题的`视觉造型语法（Surface Grammar）`编译为兼容画布与导出的 SVG 片段或静帧资产。
 _Avoid_: Custom Engine, Hardcoded Renderer
 
-**Surface Grammar（造型语法）**:
+**视觉造型语法（Surface Grammar）**:
 声明在模板 `tokens.css` 中的视觉形态参数（框线、平面印刷、Bento 卡片或暗色座舱、圆角与描边等），供手写 SVG 与全部插槽转接器共同遵循，确保跨引擎视觉同源。
-_Avoid_: Framework Default Theme, Hardcoded Chart Style
+_Avoid_: 单独简称 `surface`、审阅面、预扫结果、框架默认皮肤、硬编码样式
 
 **Text Guard（文本守卫）**:
-保护所有确认稿与人工直改文字不被静默篡改的硬守卫；模型发现错别字或措辞建议须先向人确认，绝不以排版为由自行改字。
-_Avoid_: Coordinate Lock, Silent Copy-Edit
+保护所有确认稿与人工直改文字不被静默篡改的`守卫（Guard）`；模型发现错别字或措辞建议须先向人确认，不以排版为由自行改字。
+_Avoid_: 静默改字、以排版为由改写文案
 
 **Asset Guard（资产守卫）**:
-保护用户在工作台直接替换或冻结的画布图片资产不被模型并发重写静默覆盖的硬守卫。
+保护用户在工作台直接替换或冻结的画布图片资产不被模型并发重写静默覆盖的`守卫（Guard）`。
 _Avoid_: Asset Overwrite, Unchecked Image Swap
 
 **Workbench（视觉工作台）**:
@@ -41,16 +41,16 @@ _Avoid_: Asset Overwrite, Unchecked Image Swap
 _Avoid_: Template Factory, Approval Gate
 
 **Theme（主题）**:
-模板包中跨页共享的视觉身份层，由声明 `Surface Grammar` 的令牌定义与简洁的风格领词说明书组成；在 `Workbench` 中切换 `Theme` 执行 `Instant Reskin`，区别于由模型重排空间结构的 `Golden Layout`。
+模板包中跨页共享的视觉身份层，由声明`视觉造型语法（Surface Grammar）`的令牌定义与简洁的风格领词说明书组成；在 `Workbench` 中切换 `Theme` 执行 `Instant Reskin`，区别于由模型重排空间结构的 `Golden Layout`。
 _Avoid_: Master Slide, Style Sheet, Layout Switch
 
 **Golden Layout（黄金版式）**:
-遵循严格正交准入、不设死固定分类的代表性空间骨架；任何新创意版式皆可纳入，但须在信息拓扑上区别于已有版式。
-_Avoid_: Fixed 8-Layout Menu, Redundant Primitive
+遵循结构不重复准入、不设死固定分类的代表性空间骨架；任何新创意版式皆可纳入，但须在信息拓扑上区别于已有版式。
+_Avoid_: 固定版式菜单、同质化重复版式
 
-**Visual Fallback（看图保底微调）**:
-插槽编译渲染后模型必经的多模态目检回路：优先调整 `Slot Spec` 参数重编，必要时直接微调吐出的原生 SVG 片段。
-_Avoid_: Blind Compile, Black-Box Output
+**Visual QA（看图自检与微调）**:
+画布或视觉插槽渲染完成后模型必经的多模态看图自检回路：核对排版、遮挡与比例，优先调整 `Slot Spec` 参数重编，必要时直接微调生成的原生 SVG 片段。
+_Avoid_: 盲编交付、报错降级
 
 **Instant Reskin（即时换肤）**:
 在 `Workbench` 切换 `Theme` 时不唤醒模型、由确定性引擎直接同步整套画布造型与未手改 `Visual Slot` 并自动生成可回退版本快照的机制。

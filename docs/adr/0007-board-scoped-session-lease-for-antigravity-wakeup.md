@@ -10,7 +10,7 @@
 
 1. **在 `planners-board` 内聚实现 `wait` 监听与 `Session Lease`**：在统一 CLI 新增 `wait` 子命令，后台非 daemon 挂载监听项目待办任务与导出唤醒；默认绑定当前会话标识（如 `ANTIGRAVITY_CONVERSATION_ID`）与随机 `bind_token`，每 3 秒心跳续租，捕获新任务后向 stdout 输出结构化 JSON 并以退出码 `0` 结束，触发 Antigravity 自动唤醒对话。
 2. **排他接管与双宿主零冲突**：新会话监听或 DSH 侧栏打开（`--surface-only`）自动接管项目租约，使旧监听检测到 `superseded` 后干净退出，避免串台与僵尸监听；工作台顶栏仅展示极简连接状态点（已连接对话短号 / 离线降级提示）。
-3. **暂不下沉至 `planners-review-core`**：将租约与监听协议封闭在 `planners-board` 内，避免改动公共底座而波及旧版 `planners-ppt-hell` 与其他审阅面，待出现第三个同需求工作台时再统一抽象。
+3. **暂不下沉至 `planners-review-core`**：将租约与监听协议封闭在 `planners-board` 内，避免改动公共底座而波及前代幻灯片工具与其他审阅面，待出现第三个同需求工作台时再统一抽象。
 
 ## Considered Options
 

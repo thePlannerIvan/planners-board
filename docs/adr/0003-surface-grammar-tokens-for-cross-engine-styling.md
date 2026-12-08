@@ -1,4 +1,4 @@
-# 0003. 用 `tokens.css` 造型语法统一手写 SVG 与跨引擎皮肤
+# 0003. 用 `tokens.css` 视觉造型语法（Surface Grammar）统一手写 SVG 与跨引擎皮肤
 
 - **Status**: accepted
 
@@ -9,9 +9,9 @@
 ## Decision
 
 确立极简三件套模板契约：
-1. **`tokens.css` 升级为唯一的 `Surface Grammar`（造型语法）机器真源**：除基础色板（含成对对比约束如 `--accent` 与 `--accent-ink`）和具体置顶字体名外，显式声明 `--surface-mode`（`wireframe` | `editorial-flat` | `bento` | `dark-cockpit`）、`--radius`、`--stroke-width`、`--density-default` 等造型变量，同时供给模型手写 SVG 与所有 `Slot Adapter` 消费。
+1. **`tokens.css` 升级为唯一的视觉造型语法（`Surface Grammar`）机器真源**：除基础色板（含成对对比约束如 `--accent` 与 `--accent-ink`）和具体置顶字体名外，显式声明 `--surface-mode`（`wireframe` | `editorial-flat` | `bento` | `dark-cockpit`）、`--radius`、`--stroke-width`、`--density-default` 等造型变量，同时供给模型手写 SVG 与所有 `Slot Adapter` 消费。
 2. **`SPEC.md` 严格控制在 40 行以内**：借鉴风格领词机制，只写风格领词、空间留白/强调色比例、机器查不出的风格边界及版式选用表，不重复抄录 `tokens.css` 数值。
-3. **开放式正交黄金版式（`Golden Layouts`）**：不设定死板固定分类，允许持续吸纳新创意版式，但准入标准严格——新增版式必须在空间与信息拓扑上与已有版式正交，防止同质化膨胀。
+3. **开放式结构不重复准入的黄金版式（`Golden Layouts`）**：不设定死板固定分类，允许持续吸纳新创意版式，但准入标准严格——新增版式必须在空间与信息拓扑上区别于已有版式，防止同质化膨胀。
 
 ## Consequences
 
