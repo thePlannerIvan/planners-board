@@ -1,6 +1,6 @@
 # 视觉插槽与看图自检（Slots & Visual QA）
 
-复杂拓扑连线与统计图表通过 `python3 scripts/board.py slot <diagram|chart>` 编译为原生 SVG `<g>` 注入画布，兼具开源布局精度与主题同源换肤能力。
+复杂拓扑连线与统计图表通过 `python3 "<B>/scripts/board.py" slot <diagram|chart>`（`<B>` 为 `planners-board` 根目录）编译为原生 SVG `<g>` 注入画布，兼具开源布局精度与主题同源换肤能力。
 
 ## 1. 极简 `Slot Spec` 示范
 
