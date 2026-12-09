@@ -13,11 +13,13 @@
 ---
 
 <p align="center">
-  <img src="assets/showcase/board-demo.gif" alt="Planner's Board 交互演示：画布原地改字与一键跨主题换肤" width="100%" />
+  <a href="https://demyth.info/skills/#planners-board" title="点击观看 1080p 有声完整产品演示">
+    <img src="https://demyth.info/skills/media/planners-board-preview-v1.webp" alt="Planners Board 产品交互演示：AI 时代的 PPT 工作台，大改交 AI，微调自己来" width="100%" />
+  </a>
 </p>
 
 <p align="center">
-  <em>画布原地改字、空间批注与一键换肤（三套主题同源自动适配）</em>
+  <em>AI 时代的 PPT 工作台：大改交 AI，微调自己来 · <a href="https://demyth.info/skills/#planners-board">观看 1080p 有声完整演示 ↗</a></em>
 </p>
 
 <p align="center">
