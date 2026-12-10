@@ -193,7 +193,7 @@ def _write_valid_bypage_bundle(planners_dir):
         [
             node, str(fact_check_cli), "ledger", "register", str(source_index_path),
             "--id", "src-survey", "--path", "survey.md", "--kind", "document",
-            "--role", "消费者调研一手报告", "--provenance", "primary", "--stamp",
+            "--role", "消费者调研原始报告", "--provenance", "source", "--stamp",
         ],
     ):
         proc = subprocess.run(cmd, capture_output=True, text=True)
