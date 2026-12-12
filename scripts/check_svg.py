@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic SVG guardrails and layout validator for planners-board."""
+"""Deterministic SVG layout and readability gate for planners-board."""
 import argparse
 import base64
 import io
@@ -926,7 +926,7 @@ def _check_bounds(root, visible_rects, image_nodes, text_nodes, parent_map, fram
 
 
 def validate_file(path, page_mode=DEFAULT_MODE, margin=MARGIN, quick_mode=False, frame=None):
-    """Validate a single SVG file against planners-board guardrails and export rules."""
+    """Validate a single SVG file against planners-board layout gate and export rules."""
     svg_path = Path(path)
     frame = frame or project_frame(project_root_of(svg_path))
     content = svg_path.read_text(encoding="utf-8-sig")

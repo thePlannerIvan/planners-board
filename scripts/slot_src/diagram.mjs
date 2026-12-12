@@ -358,10 +358,20 @@ function compileAnchored(spec, theme, floor) {
   return [...renderedEdges, ...renderedNodes, ...extras].join('\n  ');
 }
 
-async function compileElk(spec, theme, floor) {
+function defaultDiagramBox(spec, options = {}) {
+  const canvasW = Number(spec.canvas?.width ?? options.canvasWidth ?? 1920);
+  const canvasH = Number(spec.canvas?.height ?? options.canvasHeight ?? 1080);
+  const x = Math.round(canvasW * 0.05);
+  const y = Math.round(canvasH * (240 / 1080));
+  const width = Math.max(120, canvasW - x * 2);
+  const height = Math.max(120, Math.round(canvasH * (720 / 1080)));
+  return { x, y, width, height };
+}
+
+async function compileElk(spec, theme, floor, options = {}) {
   const elk = new ELK();
-  const direction = spec.direction || 'RIGHT';
-  const box = spec.box || { x: 96, y: 240, width: 1728, height: 720 };
+  const box = spec.box || defaultDiagramBox(spec, options);
+  const direction = spec.direction || (box.height > box.width ? 'DOWN' : 'RIGHT');
   const fontCandidates = [];
 
   const sizedNodes = (spec.nodes || []).map((n) => {
@@ -509,7 +519,7 @@ export async function compileDiagramSlot(spec, themeOrPath, options = {}) {
   const densityMode = options.density || spec.density || '读';
   const floor = options.floor ?? readabilityFloor(densityMode);
   const inner = spec.mode === 'elk'
-    ? await compileElk(spec, theme, floor)
+    ? await compileElk(spec, theme, floor, options)
     : compileAnchored(spec, theme, floor);
   const slotHash = computeSlotHash(inner);
   const ms = Math.round(performance.now() - t0);

@@ -15,7 +15,7 @@ from board_store import StoreError, commit as store_commit, ensure as store_ensu
 from board_wait import wait_for_board_event
 from check_svg import check_pages
 from export_deck import export_deck
-from intake import init_project
+from intake import init_project, sync_upstream
 from review_surface import open_review as review_open
 from slot_ops import compile_slot as slot_compile
 from template_extract import extract_template_visuals as template_extract
@@ -291,6 +291,11 @@ def build_parser():
     p_uc.add_argument("--operation-id", help="Idempotent operation ID")
     p_uc.set_defaults(handler=_cmd_update_copy)
 
+    p_sync = sub.add_parser("sync-upstream", help="Re-validate and rebind revised upstream by-page.md and fact-audit.json")
+    _add_project_args(p_sync)
+    p_sync.add_argument("--source", help="Optional path to revised by-page.md (defaults to bound upstream source_path)")
+    p_sync.set_defaults(handler=lambda args: sync_upstream(_resolve_project(args), source=args.source))
+
     p_asset = sub.add_parser("asset", help="Register post-init images and inspect dimensions/aspect bounds")
     asset_sub = p_asset.add_subparsers(dest="asset_cmd", required=True)
 
@@ -403,12 +408,12 @@ def build_parser():
             )
         )
 
-    p_check = sub.add_parser("check", help="Auto-commit working SVGs, run layout/copy guards, and render PNGs/overview")
+    p_check = sub.add_parser("check", help="Auto-commit working SVGs, run Text/Asset Guards and layout gate, and render PNGs/overview")
     _add_project_args(p_check)
     p_check.add_argument("--pages", nargs="+", help="Optional space-separated page keys to check (defaults to all)")
     p_check.add_argument("--summary", action="store_true", help="Output compact summary JSON")
     p_check.add_argument("--task-id", help="Optional pending feedback task ID authorizing rewrite_elements")
-    p_check.add_argument("--lint-only", action="store_true", help="Read-only SVG/guard check safe for parallel subagents (no commit or preview render)")
+    p_check.add_argument("--lint-only", action="store_true", help="Read-only Text/Asset Guard and layout gate check safe for parallel subagents (no commit or preview render)")
     p_check.set_defaults(
         handler=lambda args: check_pages(
             _resolve_project(args),

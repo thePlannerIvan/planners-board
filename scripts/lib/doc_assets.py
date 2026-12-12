@@ -93,14 +93,57 @@ def _strip_frontmatter_and_code_blocks(raw):
     return "\n".join(active_lines)
 
 
+def _blank_preserving_eol(line_text):
+    return "".join(ch if ch in ("\r", "\n") else " " for ch in line_text)
+
+
+def mask_markdown_non_prose(raw, *, mask_frontmatter=True):
+    """Return a length-preserving string where YAML frontmatter, code fences, and inline code become spaces."""
+    text = raw if isinstance(raw, str) else str(raw or "")
+    lines = text.splitlines(keepends=True)
+    out_lines = list(lines)
+    idx = 0
+    if mask_frontmatter and len(lines) >= 2 and lines[0].rstrip("\r\n").strip() == "---":
+        for end_idx in range(1, len(lines)):
+            if lines[end_idx].rstrip("\r\n").strip() in ("---", "..."):
+                for k in range(0, end_idx + 1):
+                    out_lines[k] = _blank_preserving_eol(out_lines[k])
+                idx = end_idx + 1
+                break
+
+    while idx < len(lines):
+        stripped_eol = lines[idx].rstrip("\r\n")
+        fence_match = _FENCE_OPEN_RE.match(stripped_eol)
+        if fence_match:
+            fence_seq = fence_match.group(1)
+            fence_char = fence_seq[0]
+            fence_len = len(fence_seq)
+            info = fence_match.group(2) or ""
+            if not (fence_char == "`" and "`" in info):
+                out_lines[idx] = _blank_preserving_eol(out_lines[idx])
+                idx += 1
+                while idx < len(lines) and not _is_fence_close(lines[idx].rstrip("\r\n"), fence_char, fence_len):
+                    out_lines[idx] = _blank_preserving_eol(out_lines[idx])
+                    idx += 1
+                if idx < len(lines):
+                    out_lines[idx] = _blank_preserving_eol(out_lines[idx])
+                    idx += 1
+                continue
+        idx += 1
+
+    return _mask_inline_code_spans("".join(out_lines))
+
+
 def extract_image_refs(raw):
     """Extract Markdown image references while ignoring YAML frontmatter, code fences, and inline code."""
-    body = _strip_frontmatter_and_code_blocks(raw if isinstance(raw, str) else str(raw or ""))
-    masked = _mask_inline_code_spans(body)
+    text = raw if isinstance(raw, str) else str(raw or "")
+    masked = mask_markdown_non_prose(text, mask_frontmatter=True)
     refs = []
     for match in _IMAGE_REF_RE.finditer(masked):
-        ref_path = re.sub(r"^<|>$", "", match.group(2))
-        refs.append({"alt": match.group(1), "path": ref_path})
+        orig = _IMAGE_REF_RE.fullmatch(text[match.start() : match.end()])
+        target = orig if orig is not None else match
+        ref_path = re.sub(r"^<|>$", "", target.group(2))
+        refs.append({"alt": target.group(1), "path": ref_path})
     return refs
 
 

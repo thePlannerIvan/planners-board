@@ -23,11 +23,11 @@ description: 商业视觉画布与可换肤图表/架构图插槽工具。用于
 | `init` | 初始化 `N >= 1` 项目（`by-page.md` / `page_content.json` / Markdown / DOCX / 图片目录 / `--title`）及声明画幅。 |
 | `state` / `get` | 读取页序、修订版、待办任务、`theme_visual_audit` 与 `session_lease`；`get` 读取单页源码与历史。 |
 | `commit` / `add-page` / `delete-page` | 提交 `slides/<page_key>.svg` 变更，或增删画布页面（`add-page` 接入新页、`delete-page` 移除旧页）。 |
-| `update-copy` | 传 `--confirmed-by-user` 按用户明确授权原子更新确认基线文案，同时保留未改动工作台人工编辑。 |
+| `update-copy` / `sync-upstream` | `update-copy --confirmed-by-user` 原子锁定并更新确认基线文案；`sync-upstream` 在上游 `by-page.md` 复核后重绑基线。 |
 | `asset` | `add` / `list` 登记项目新图、同步页绑定，并查询像素尺寸与安全 `slice` 框比例范围。 |
 | `template` | `list` / `apply` / `extract` / `pack` / `verify` 管理视觉造型语法（Surface Grammar）主题、自动重编未手改插槽与黄金版式。 |
 | `slot` | 编译 `diagram` / `chart` 视觉插槽 Spec 并注入画布（含 5 种统计图表预设，详见 [slots.md](references/slots.md)）。 |
-| `check` | 原子提交 `slides/<page_key>.svg`、执行 `Text/Asset Guard` 与规范校验并渲染 PNG；并行子代理加 `--lint-only` 只读预检。 |
+| `check` | 原子提交 `slides/<page_key>.svg`、执行 `Text/Asset Guard` 与版面门禁校验并渲染 PNG；并行子代理加 `--lint-only` 只读预检。 |
 | `review` / `wait` | `review` 打开或挂载 `Workbench`（DSH 传 `--surface-only`）；`wait` 持 `Session Lease` 阻塞等待任务/导出唤醒。 |
 | `resolve` | 结项工作台反馈待办 `task_id`、绑定结果修订版并按需清零 `theme_visual_audit`。 |
 | `export` | 仅在显式要求导出时基于冻结快照输出原生可编辑 PPTX 与 Chromium 矢量 PDF。 |
@@ -40,8 +40,8 @@ description: 商业视觉画布与可换肤图表/架构图插槽工具。用于
    - **Completion Criteria**：项目已 `init` 或 `state` 恢复、拟上屏文案获用户确认、源图片全数登记、若提供视觉参考则已实际目检，且 `Deck Blueprint` 明确。
 2. **画布与插槽制作（`Canvas & Visual Slots`）**：开画前必读 [design_craft.md](references/design_craft.md)（构图力学、双密度与 `var(--token)`），绘制拓扑或统计图表前必读 [slots.md](references/slots.md)。直接在 `slides/<page_key>.svg` 编排构图与令牌样式，复杂图表编写 `Slot Spec` 后用 `slot` 注入；受保护文案与冻结图片保持原样，发现疑似错别字或措辞隐患先在对话中向用户确认再改字。
    - **Completion Criteria**：`slides/<page_key>.svg` 已更新、全部插槽已编译注入且受保护正文与冻结图片完整无损。
-3. **`check` 与看图自检（`Check & Visual QA`）**：运行 `check` 原子入库、执行双守卫与规范校验并渲染高清 PNG（`N > 1` 同步输出总览拼图）；实际打开每张新增或修改页的单页 PNG 渲染图（多页同时查看总览拼图）执行 `Visual QA（看图自检与微调）`（优先调优 `Slot Spec` 参数重编，必要时微调局部 SVG）。
-   - **Completion Criteria**：`check` 零硬错误与零守卫阻断，所有改动页的单页 PNG 渲染图（及多页总览拼图）均已实际目检通过。
+3. **`check` 与看图自检（`Check & Visual QA`）**：运行 `check` 原子入库、执行双守卫与版面门禁校验并渲染高清 PNG（`N > 1` 同步输出总览拼图）；实际打开每张新增或修改页的单页 PNG 渲染图（多页同时查看总览拼图）执行 `Visual QA（看图自检与微调）`（优先调优 `Slot Spec` 参数重编，必要时微调局部 SVG）。
+   - **Completion Criteria**：`check` 零门禁硬错误与零守卫阻断，所有改动页的单页 PNG 渲染图（及多页总览拼图）均已实际目检通过。
 4. **交付 `Workbench`（默认终点）与唤醒**：待办经 `resolve` 结项后运行 `review` 打开或挂载 `Workbench`；无侧栏宿主随手在后台挂载 `wait` 等待唤醒（DSH 侧栏自动接管租约）。
    - **Completion Criteria**：待办 `task_id` 已 `resolve` 清零、`Workbench` 已打开或刷新交付，无侧栏宿主已挂起 `wait` 等待唤醒。
 

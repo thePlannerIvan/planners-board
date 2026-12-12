@@ -10,6 +10,7 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tempfile
 import uuid
@@ -24,7 +25,10 @@ from lib.common import image_dimensions
 from lib.guards import (
     ID_ATTR,
     XLINK,
+    baseline_clauses,
+    extract_svg_text_runs,
     join_text_element,
+    manuscript_text,
     norm_compact,
     verify_asset_guard,
     verify_text_guard,
@@ -309,6 +313,16 @@ def _sync_working_views(root, head, force_keys=()):
             page_meta["previous_view_sha256"] = digest(expected)
 
 
+def _refresh_head_copy_confirmed(head):
+    order = head.get("order") or []
+    pages = head.get("pages") or {}
+    head["copy_confirmed"] = bool(order) and all(
+        bool(((pages.get(k) or {}).get("input") or {}).get("copy_confirmed"))
+        for k in order
+    )
+    return head["copy_confirmed"]
+
+
 def initialize(root):
     base = Path(root) / STORE
     head_path = base / "head.json"
@@ -335,7 +349,17 @@ def initialize(root):
             raise StoreError("invalid_page", "Each page needs a unique stable page_key")
         head["order"].append(key)
         source = Path(root) / VIEW / (key + ".svg")
-        head["pages"][key] = {"revision": None, "title": page.get("title", key), "input": page}
+        head["pages"][key] = {
+            "revision": None,
+            "title": page.get("title", key),
+            "input": page,
+            "baseline_copy": {
+                "title": str(page.get("title") or ""),
+                "content": str(page.get("content") or ""),
+            },
+            "baseline_notes": str(page.get("notes") or ""),
+            "baseline_assets": list(page.get("source_assets") or []),
+        }
         if source.is_file():
             record = create_revision(
                 root,
@@ -353,6 +377,7 @@ def initialize(root):
             expected = view_bytes(root, record["revision"])
             atomic(source, expected)
             head["pages"][key]["previous_view_sha256"] = digest(expected)
+    _refresh_head_copy_confirmed(head)
     atomic(head_path, encoded(head))
     return head
 
@@ -755,6 +780,7 @@ def _sync_page_content_ledger(root, head, keys, *, sync_copy=False, sync_assets=
         if sync_copy:
             entry["title"] = page.get("title", "")
             entry["content"] = (page.get("input") or {}).get("content", "")
+            entry["copy_confirmed"] = bool((page.get("input") or {}).get("copy_confirmed"))
             touched = True
         if sync_assets:
             entry["source_assets"] = list((page.get("input") or {}).get("source_assets") or [])
@@ -1316,113 +1342,223 @@ def feedback(head, command):
     return {"ok": True, "task_id": identity, "saved": True}
 
 
+def _semantic_page_content_delta(root, head, key, page, tree):
+    page_meta = head["pages"][key]
+    baseline = page_meta.get("baseline_revision")
+    baseline_record = revision_record(root, baseline) if baseline else page
+    baseline_tree = (
+        ET.fromstring((revision_dir(root, baseline) / "page.svg").read_text(encoding="utf-8"))
+        if baseline
+        else tree
+    )
+
+    after_runs = [r for r in extract_svg_text_runs(tree) if not r["exempt"] and r["compact"]]
+    after_concat = "".join(r["compact"] for r in after_runs)
+
+    delta = []
+    baseline_copy = page_meta.get("baseline_copy")
+    has_baseline_copy = isinstance(baseline_copy, dict)
+    base_title = str((baseline_copy or {}).get("title") or "") if has_baseline_copy else ""
+    base_content = str((baseline_copy or {}).get("content") or "") if has_baseline_copy else ""
+
+    if has_baseline_copy and (base_title.strip() or base_content.strip()):
+        allowed_baseline = norm_compact("\n".join(manuscript_text(x) for x in (base_title, base_content)))
+        clauses = baseline_clauses(base_title, base_content)
+        if clauses:
+            for source_name, clause, clause_norm in clauses:
+                if clause_norm not in after_concat:
+                    delta.append(
+                        {
+                            "kind": "text",
+                            "change": "missing",
+                            "source": source_name,
+                            "before": clause,
+                            "after": None,
+                        }
+                    )
+        elif allowed_baseline and allowed_baseline not in after_concat:
+            delta.append(
+                {
+                    "kind": "text",
+                    "change": "missing",
+                    "source": "baseline",
+                    "before": (base_title or base_content).strip(),
+                    "after": None,
+                }
+            )
+        for run in after_runs:
+            if run["compact"] not in allowed_baseline:
+                delta.append(
+                    {
+                        "kind": "text",
+                        "change": "added",
+                        "element_id": run["element_id"],
+                        "before": None,
+                        "after": run["raw"],
+                    }
+                )
+    else:
+        before_runs = [r for r in extract_svg_text_runs(baseline_tree) if not r["exempt"] and r["compact"]]
+        before_concat = "".join(r["compact"] for r in before_runs)
+        for run in before_runs:
+            if run["compact"] not in after_concat:
+                delta.append(
+                    {
+                        "kind": "text",
+                        "change": "missing",
+                        "element_id": run["element_id"],
+                        "before": run["raw"],
+                        "after": None,
+                    }
+                )
+        for run in after_runs:
+            if run["compact"] not in before_concat:
+                delta.append(
+                    {
+                        "kind": "text",
+                        "change": "added",
+                        "element_id": run["element_id"],
+                        "before": None,
+                        "after": run["raw"],
+                    }
+                )
+
+    base_notes = page_meta["baseline_notes"] if "baseline_notes" in page_meta else baseline_record.get("notes", "")
+    if base_notes != page["notes"]:
+        delta.append({"kind": "notes", "before": base_notes, "after": page["notes"]})
+
+    approved_shas = set()
+    for asset in baseline_record.get("assets") or []:
+        for k in ("sha256", "source_sha256"):
+            if asset.get(k):
+                approved_shas.add(asset[k])
+    source_manifest = load(Path(root) / SOURCE_ASSETS_REL, {}) or {}
+    if "baseline_assets" in page_meta:
+        base_asset_ids = set(page_meta.get("baseline_assets") or [])
+    else:
+        base_asset_ids = {
+            a.get("asset_id")
+            for a in (source_manifest.get("assets") or [])
+            if isinstance(a, dict) and a.get("source_kind") != "cli_asset_add" and a.get("asset_id")
+        }
+    for asset in source_manifest.get("assets") or []:
+        if isinstance(asset, dict) and asset.get("asset_id") in base_asset_ids and asset.get("sha256"):
+            approved_shas.add(asset["sha256"])
+
+    for asset in page.get("assets") or []:
+        sha = asset.get("sha256")
+        src_sha = asset.get("source_sha256")
+        if not ((sha and sha in approved_shas) or (src_sha and src_sha in approved_shas)):
+            delta.append({"kind": "asset", "element_id": asset.get("element_id"), "before": None, "after": sha or src_sha})
+
+    after_all_shas = {
+        val
+        for asset in (page.get("assets") or [])
+        for val in (asset.get("sha256"), asset.get("source_sha256"))
+        if val
+    }
+    for asset in baseline_record.get("assets") or []:
+        b_shas = {val for val in (asset.get("sha256"), asset.get("source_sha256")) if val}
+        if b_shas and not (b_shas & after_all_shas):
+            delta.append({"kind": "asset", "element_id": asset.get("element_id"), "before": asset.get("sha256"), "after": None})
+
+    return delta
+
+
 def make_snapshot(root, head, purpose, operation_id=None):
     if any(not head["pages"][k]["revision"] for k in head["order"]):
         raise StoreError("missing_page", "Every snapshot page needs a saved SVG")
     identity = "snap_" + uuid.uuid4().hex
     directory = Path(root) / STORE / "snapshots" / identity
     directory.mkdir(parents=True)
-    records = []
-    for key in head["order"]:
-        page = page_value(root, head, key)
-        source = revision_dir(root, page["revision"])
-        tree = parse_svg(page["svg"])
-        scene_dir = directory / "scenes"
-        assets = freeze_assets(root, tree, source, scene_dir)
-        path = scene_dir / (key + ".svg")
-        atomic(path, xml(tree).encode("utf-8"))
-        baseline = head["pages"][key].get("baseline_revision")
-        baseline_tree = ET.fromstring((revision_dir(root, baseline) / "page.svg").read_text(encoding="utf-8")) if baseline else tree
-        text_values = lambda t: {
-            n.get(ID_ATTR): join_text_element(n)
-            for n in t.iter()
-            if n.tag.split("}")[-1] in ("text", "tspan")
-        }
-        before, after = text_values(baseline_tree), text_values(tree)
-        delta = [
-            {"kind": "text", "element_id": eid, "before": before.get(eid), "after": after.get(eid)}
-            for eid in sorted(set(before) | set(after))
-            if before.get(eid) != after.get(eid)
-        ]
-        baseline_record = revision_record(root, baseline) if baseline else page
-        if baseline_record["notes"] != page["notes"]:
-            delta.append({"kind": "notes", "before": baseline_record["notes"], "after": page["notes"]})
-        before_images = {a["element_id"]: a.get("sha256") for a in baseline_record["assets"]}
-        after_images = {a["element_id"]: a.get("sha256") for a in page["assets"]}
-        delta.extend(
-            {"kind": "asset", "element_id": eid, "before": before_images.get(eid), "after": after_images.get(eid)}
-            for eid in sorted(set(before_images) | set(after_images))
-            if before_images.get(eid) != after_images.get(eid)
-        )
+    try:
+        records = []
+        for key in head["order"]:
+            page = page_value(root, head, key)
+            source = revision_dir(root, page["revision"])
+            tree = parse_svg(page["svg"])
+            scene_dir = directory / "scenes"
+            assets = freeze_assets(root, tree, source, scene_dir)
+            path = scene_dir / (key + ".svg")
+            atomic(path, xml(tree).encode("utf-8"))
+            delta = _semantic_page_content_delta(root, head, key, page, tree)
 
-        def snapshot_assets(items):
-            return [
+            def snapshot_assets(items):
+                return [
+                    {
+                        **asset,
+                        **({"path": "scenes/" + asset["path"]} if not asset.get("embedded") else {}),
+                        "dependencies": snapshot_assets(asset.get("dependencies", [])),
+                    }
+                    for asset in items
+                ]
+
+            records.append(
                 {
-                    **asset,
-                    **({"path": "scenes/" + asset["path"]} if not asset.get("embedded") else {}),
-                    "dependencies": snapshot_assets(asset.get("dependencies", [])),
+                    "page_key": key,
+                    "revision": page["revision"],
+                    "svg": "scenes/" + path.name,
+                    "svg_sha256": digest(path.read_bytes()),
+                    "notes": page["notes"],
+                    "assets": snapshot_assets(assets),
+                    "input": head["pages"][key].get("input", {}),
+                    "human_text_ledger": page["human_text_ledger"],
+                    "human_asset_ledger": page["human_asset_ledger"],
+                    "content_delta": delta,
+                    "fact_audit_coverage": "upstream_baseline_only" if delta else "upstream_binding",
                 }
-                for asset in items
-            ]
+            )
 
-        records.append(
-            {
-                "page_key": key,
-                "revision": page["revision"],
-                "svg": "scenes/" + path.name,
-                "svg_sha256": digest(path.read_bytes()),
-                "notes": page["notes"],
-                "assets": snapshot_assets(assets),
-                "input": head["pages"][key].get("input", {}),
-                "human_text_ledger": page["human_text_ledger"],
-                "human_asset_ledger": page["human_asset_ledger"],
-                "content_delta": delta,
-                "fact_audit_coverage": "upstream_baseline_only" if delta else "upstream_binding",
-            }
-        )
+        manifest = load(Path(root) / MANIFEST_REL, {})
+        upstream = copy.deepcopy(manifest.get("upstream") or head.get("upstream") or {})
+        standalone = head.get("input_kind") == "standalone"
 
-    manifest = load(Path(root) / MANIFEST_REL, {})
-    upstream = copy.deepcopy(manifest.get("upstream") or head.get("upstream") or {})
-    standalone = head.get("input_kind") == "standalone"
+        def _freeze_upstream_file(source_path, expected_sha):
+            source = Path(source_path)
+            if not source.is_file():
+                raise StoreError("upstream_missing", f"Bound upstream file is missing: {source}", path=str(source))
+            source_bytes = source.read_bytes()
+            if expected_sha and digest(source_bytes) != expected_sha:
+                raise StoreError(
+                    "upstream_changed",
+                    "Bound production input changed; re-run planners-fact-check and run 'board.py sync-upstream' to rebind",
+                    path=str(source),
+                )
+            destination = directory / "upstream" / (digest(source_bytes) + "-" + source.name)
+            atomic(destination, source_bytes)
+            return str(destination.relative_to(directory)), digest(destination.read_bytes())
 
-    def _freeze_upstream_file(source_path, expected_sha):
-        source = Path(source_path)
-        if not source.is_file():
-            return None
-        source_bytes = source.read_bytes()
-        if expected_sha and digest(source_bytes) != expected_sha:
-            raise StoreError("upstream_changed", "Bound production input changed", path=str(source))
-        destination = directory / "upstream" / (digest(source_bytes) + "-" + source.name)
-        atomic(destination, source_bytes)
-        return str(destination.relative_to(directory)), digest(destination.read_bytes())
+        for name, value in list(upstream.items()):
+            if isinstance(value, str) and value.strip() and name.endswith(("path", "file")):
+                expected = upstream.get(name[:-len("_path")] + "_sha256") if name.endswith("_path") else None
+                frozen = _freeze_upstream_file(value, expected)
+                if frozen:
+                    upstream[name + "_snapshot"], upstream[name + "_sha256"] = frozen
+            elif isinstance(value, dict) and value.get("present") and isinstance(value.get("path"), str):
+                frozen = _freeze_upstream_file(value["path"], value.get("sha256"))
+                if frozen:
+                    value["path_snapshot"], value["path_sha256"] = frozen
 
-    for name, value in list(upstream.items()):
-        if isinstance(value, str) and name.endswith(("path", "file")):
-            expected = upstream.get(name[:-len("_path")] + "_sha256") if name.endswith("_path") else None
-            frozen = _freeze_upstream_file(value, expected)
-            if frozen:
-                upstream[name + "_snapshot"], upstream[name + "_sha256"] = frozen
-        elif isinstance(value, dict) and value.get("present") and isinstance(value.get("path"), str):
-            frozen = _freeze_upstream_file(value["path"], value.get("sha256"))
-            if frozen:
-                value["path_snapshot"], value["path_sha256"] = frozen
-
-    snap = {
-        "version": "planners-board-snapshot/1",
-        "snapshot_id": identity,
-        "created_at": now(),
-        "purpose": purpose,
-        "order": list(head["order"]),
-        "pages": records,
-        "upstream": upstream,
-        "operation_id": operation_id,
-        "canvas": project_frame(root).as_dict(),
-        "input_kind": "standalone" if standalone else "production",
-    }
-    snap["content_binding"] = "changed_needs_check" if any(p["content_delta"] for p in records) else "baseline"
-    atomic(directory / "snapshot.json", encoded(snap))
-    atomic(directory / "snapshot.sha256", digest(encoded(snap)).encode("utf-8"))
-    return {**snap, "root": str(directory), "path": str(directory / "snapshot.json"), "ok": True}
+        snap = {
+            "version": "planners-board-snapshot/1",
+            "snapshot_id": identity,
+            "created_at": now(),
+            "purpose": purpose,
+            "order": list(head["order"]),
+            "pages": records,
+            "upstream": upstream,
+            "operation_id": operation_id,
+            "canvas": project_frame(root).as_dict(),
+            "input_kind": "standalone" if standalone else "production",
+        }
+        snap["content_binding"] = "changed_needs_check" if any(p["content_delta"] for p in records) else "baseline"
+        atomic(directory / "snapshot.json", encoded(snap))
+        atomic(directory / "snapshot.sha256", digest(encoded(snap)).encode("utf-8"))
+        return {**snap, "root": str(directory), "path": str(directory / "snapshot.json"), "ok": True}
+    except Exception:
+        if directory.exists():
+            shutil.rmtree(directory)
+        raise
 
 
 def update_page_copy(root, head, command, operation_id):
@@ -1433,14 +1569,15 @@ def update_page_copy(root, head, command, operation_id):
     if key not in head["pages"]:
         raise StoreError("unknown_page", "Unknown page", page_key=key)
 
+    page = head["pages"][key]
+    was_confirmed = bool((page.get("input") or {}).get("copy_confirmed"))
     new_title = command.get("title")
     new_content = command.get("content")
     replacements = list(command.get("replacements") or [])
     clear_ids = [str(eid).strip() for eid in (command.get("clear_human_edits") or []) if str(eid).strip()]
-    if new_title is None and new_content is None and not replacements and not clear_ids:
+    if new_title is None and new_content is None and not replacements and not clear_ids and was_confirmed:
         raise StoreError("invalid_command", "update-copy requires --title, --content, --replace, or --clear-human-edit")
 
-    page = head["pages"][key]
     title, content = _read_page_baseline_text(root, head, key)
     if new_title is not None:
         title = str(new_title)
@@ -1464,6 +1601,10 @@ def update_page_copy(root, head, command, operation_id):
     page.setdefault("input", {})
     page["input"]["title"] = title
     page["input"]["content"] = content
+    page["input"]["copy_confirmed"] = True
+    if not (head.get("upstream") or {}):
+        page["baseline_copy"] = {"title": title, "content": content}
+    deck_confirmed = _refresh_head_copy_confirmed(head)
     _sync_page_content_ledger(root, head, [key], sync_copy=True)
 
     cleared = []
@@ -1496,6 +1637,8 @@ def update_page_copy(root, head, command, operation_id):
         "page_key": key,
         "title": title,
         "content": content,
+        "copy_confirmed": True,
+        "deck_copy_confirmed": deck_confirmed,
         "cleared_human_edits": cleared,
         "revision": page.get("revision"),
     }
@@ -1810,6 +1953,12 @@ def add_page(root, head, command, operation_id):
         "baseline_revision": record["revision"],
         "title": page_input["title"],
         "input": page_input,
+        "baseline_copy": {
+            "title": str(page_input.get("title") or ""),
+            "content": str(page_input.get("content") or ""),
+        },
+        "baseline_notes": str(page_input.get("notes") or ""),
+        "baseline_assets": list(page_input.get("source_assets") or []),
     }
     if layout_id is not None:
         head["pages"][key]["layout_id"] = layout_id
@@ -1820,6 +1969,7 @@ def add_page(root, head, command, operation_id):
         order.insert(order.index(before), key)
     head["order"] = order
     head["collection_managed"] = True
+    _refresh_head_copy_confirmed(head)
     return {"ok": True, "page_key": key, "revision": record["revision"], "order": order, "added": True}
 
 
@@ -1838,6 +1988,7 @@ def delete_page(root, head, command):
     head["order"].remove(key)
     head["pages"].pop(key)
     head["collection_managed"] = True
+    _refresh_head_copy_confirmed(head)
     for task in head["tasks"].values():
         if task.get("status") == "pending" and key in task.get("pages", {}):
             task.setdefault("removed_pages", {})[key] = task["pages"].pop(key)
@@ -1860,6 +2011,7 @@ def commit(root, command, browser=False):
 
         if op == "state":
             public = {key: value for key, value in head.items() if key != "operations"}
+            public["copy_confirmed"] = _refresh_head_copy_confirmed(head)
             public["tasks"] = _projected_tasks(root, head, pending_only=not browser)
             public["dirty_working_pages"] = _dirty_working_pages(root, head)
             public["theme_visual_audit"] = copy.deepcopy(head.get("theme_visual_audit") or {"pending": False})

@@ -50,7 +50,19 @@ def join_text_element(node):
 
 def manuscript_text(value):
     """Strip Markdown formatting tokens while preserving prose and numbers."""
-    value = re.sub(r"!\[[^\]]*\]\([^\n]*?\)", "", str(value or ""))
+    from lib.doc_assets import mask_markdown_non_prose
+
+    raw = str(value or "")
+    masked = mask_markdown_non_prose(raw, mask_frontmatter=False)
+    img_re = re.compile(r"!\[[^\]]*\]\((?:<[^>]+>|[^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)")
+    pieces = []
+    cursor = 0
+    for match in img_re.finditer(masked):
+        start, end = match.span()
+        pieces.append(raw[cursor:start])
+        cursor = end
+    pieces.append(raw[cursor:])
+    value = "".join(pieces)
     value = re.sub(r"\[([^\]]+)\]\([^\n]*?\)", r"\1", value)
     value = re.sub(r"(?m)^\s{0,3}#{1,6}\s+", "", value)
     value = re.sub(r"(\*\*|__)(.+?)\1", r"\2", value)

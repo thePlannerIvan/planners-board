@@ -96,7 +96,10 @@ class GlossaryAndAdrTests(unittest.TestCase):
         for name in expected_adrs:
             adr_path = adr_dir / name
             self.assertTrue(adr_path.is_file(), f"Missing ADR: {adr_path}")
-            self.assertGreater(len(adr_path.read_text(encoding="utf-8").strip()), 100)
+            adr_raw = adr_path.read_text(encoding="utf-8")
+            self.assertGreater(len(adr_raw.strip()), 100)
+            adr_fm, _ = _strip_frontmatter(adr_raw)
+            self.assertIn("status: accepted", adr_fm, f"{name} missing YAML frontmatter status: accepted")
 
 
 class SkillEntryAndReadmeTests(unittest.TestCase):
@@ -130,6 +133,7 @@ class SkillEntryAndReadmeTests(unittest.TestCase):
             "add-page",
             "delete-page",
             "update-copy",
+            "sync-upstream",
             "asset",
             "template",
             "slot",
@@ -237,20 +241,60 @@ class DisclosedReferencesAndHygieneTests(unittest.TestCase):
         ):
             self.assertIn(keyword, workflow, f"workflow.md missing {keyword}")
 
+        adr_files = sorted((SKILL_ROOT / "docs" / "adr").glob("*.md"))
+        spec_files = sorted((SKILL_ROOT / "docs" / "specs").glob("*.md"))
+        self.assertGreaterEqual(len(adr_files), 9, "Expected 9 ADR files under docs/adr/")
+        self.assertGreaterEqual(len(spec_files), 3, "Expected spec files under docs/specs/")
+
         active_docs = [
             SKILL_ROOT / "SKILL.md",
             SKILL_ROOT / "GLOSSARY.md",
+            SKILL_ROOT / "README.md",
             SKILL_ROOT / "evals" / "evals.json",
             *(refs_dir / name for name in all_entries),
+            *adr_files,
+            *spec_files,
         ]
         forbidden_refs = (
             "-".join(("00", "chief", "of", "staff")),
             "/".join(("", "Users", "ivan")),
+            "_".join(("publish", "skills.py")),
+            "".join(("Codex", "Project")),
+            "-".join(("planners", "ppt", "hell")),
+            "-".join(("planners", "method", "wiki")),
+            "-".join(("planners", "doc", "workbench")),
         )
         for doc_path in active_docs:
             doc_text = doc_path.read_text(encoding="utf-8")
             for needle in forbidden_refs:
                 self.assertNotIn(needle, doc_text, f"{doc_path} must not contain {needle}")
+
+        terminology_docs = [
+            SKILL_ROOT / "SKILL.md",
+            SKILL_ROOT / "README.md",
+            *(refs_dir / name for name in all_entries),
+            *adr_files,
+        ]
+        avoid_terms_re = re.compile(r"护栏|闸门|防线|围栏|哈希守卫|Visual Fallback|Storyline 工作台|核查工作台")
+        bare_leading_words_re = re.compile(r"(?<!Style )Leading Words")
+        for doc_path in terminology_docs:
+            doc_text = doc_path.read_text(encoding="utf-8")
+            self.assertIsNone(
+                bare_leading_words_re.search(doc_text),
+                f"{doc_path} contains bare 'Leading Words' (use canonical 'Style Leading Words')",
+            )
+            self.assertIsNone(
+                avoid_terms_re.search(doc_text),
+                f"{doc_path} contains _Avoid_ term: {avoid_terms_re.findall(doc_text)}",
+            )
+
+        for py_path in sorted((SKILL_ROOT / "scripts").glob("*.py")):
+            py_text = py_path.read_text(encoding="utf-8")
+            self.assertNotRegex(
+                py_text,
+                r"(?i)\bguardrails?\b|layout/copy guards",
+                f"{py_path} mixes Guard/Gate or uses 'guardrail'",
+            )
 
 
 class EvalsAndGatesTests(unittest.TestCase):

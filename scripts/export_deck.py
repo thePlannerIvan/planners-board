@@ -117,7 +117,7 @@ def _validate_snapshot_svgs(frozen):
     if blocked:
         raise StoreError(
             "validation_failed",
-            "Export blocked by SVG layout/guardrail errors",
+            "Export blocked by SVG layout gate errors",
             pages=blocked,
         )
     return canvas

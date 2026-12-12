@@ -1,11 +1,11 @@
 # Planner's Board (`planners-board`)
 
-面向商业提案、多页 Deck 与单页商业图（架构图、信息图、海报）的通用可视化画布工作台，以可控 SVG 画布为真源，按需挂载可换肤的组件引擎插槽并导出可编辑 PPTX 或矢量 PDF。
+面向商业提案、多页 Deck 与单页商业图（架构图、信息图、海报）的通用可视化画布工作台，以可控 SVG 画布为唯一真源，按需挂载可换肤的视觉插槽并导出可编辑 PPTX 或矢量 PDF（与视频制作产线完全正交独立）。
 
 ## Language
 
 **Board / Canvas（画布）**:
-承载单页或多页商业视觉作品的统一矢量空间（默认 `16:9`，支持任意画幅），是人机协作与按需导出的唯一真源。
+承载单页或多页商业视觉作品的统一矢量空间（默认 `16:9`，支持任意声明画幅），是人机协作与按需导出的唯一真源。
 _Avoid_: Slide File, SVG Draft
 
 **Deck Blueprint（视觉节奏图）**:
@@ -17,15 +17,15 @@ _Avoid_: Storyline, Content Outline
 _Avoid_: Widget, Plugin Box, Raw Image
 
 **Slot Spec（插槽规格）**:
-驱动单个视觉插槽确定性重渲的结构化参数定义，使复杂图表、拓扑或 3D 视觉具备参数级可控性。
+驱动单个视觉插槽确定性重渲的结构化参数定义，使复杂图表、拓扑或程序化视觉具备参数级可控性。
 _Avoid_: Prompt, Render Config
 
 **Slot Adapter（插槽转接器）**:
-封装开源渲染内核的极薄无状态转换层，负责把 `Slot Spec` 与当前主题的`视觉造型语法（Surface Grammar）`编译为兼容画布与导出的 SVG 片段或静帧资产。
+封装开源渲染内核的极薄无状态转换层，负责把 `Slot Spec` 与当前主题的`视觉造型语法（Surface Grammar）`编译为兼容画布与导出的矢量片段或静帧资产。
 _Avoid_: Custom Engine, Hardcoded Renderer
 
 **视觉造型语法（Surface Grammar）**:
-声明在模板 `tokens.css` 中的视觉形态参数（框线、平面印刷、Bento 卡片或暗色座舱、圆角与描边等），供手写 SVG 与全部插槽转接器共同遵循，确保跨引擎视觉同源。
+声明在主题层中的视觉形态参数体系（框线、平面印刷、Bento 卡片或暗色座舱、圆角与描边等），供手写 SVG 与全部`Slot Adapter（插槽转接器）`共同遵循，确保跨引擎视觉同源。
 _Avoid_: 单独简称 `surface`、审阅面、预扫结果、框架默认皮肤、硬编码样式
 
 **Text Guard（文本守卫）**:
@@ -41,7 +41,7 @@ _Avoid_: Asset Overwrite, Unchecked Image Swap
 _Avoid_: Template Factory, Approval Gate
 
 **Theme（主题）**:
-模板包中跨页共享的视觉身份层，由声明`视觉造型语法（Surface Grammar）`的令牌定义与简洁的风格领词说明书组成；在 `Workbench` 中切换 `Theme` 执行 `Instant Reskin`，区别于由模型重排空间结构的 `Golden Layout`。
+模板包中跨页共享的视觉身份层，由声明`视觉造型语法（Surface Grammar）`的令牌定义与简洁的`风格领词（Style Leading Words）`说明组成；在 `Workbench` 中切换 `Theme` 执行 `Instant Reskin`，区别于由模型重排空间结构的 `Golden Layout`。
 _Avoid_: Master Slide, Style Sheet, Layout Switch
 
 **Golden Layout（黄金版式）**:
@@ -49,8 +49,8 @@ _Avoid_: Master Slide, Style Sheet, Layout Switch
 _Avoid_: 固定版式菜单、同质化重复版式
 
 **Visual QA（看图自检与微调）**:
-画布或视觉插槽渲染完成后模型必经的多模态看图自检回路：核对排版、遮挡与比例，优先调整 `Slot Spec` 参数重编，必要时直接微调生成的原生 SVG 片段。
-_Avoid_: 盲编交付、报错降级
+画布或视觉插槽渲染完成后模型必经的多模态看图自检回路，核对排版、遮挡、对比度与空间比例并调优至符合出版标准。
+_Avoid_: 盲编交付、报错降级、Visual Fallback
 
 **Instant Reskin（即时换肤）**:
 在 `Workbench` 切换 `Theme` 时不唤醒模型、由确定性引擎直接同步整套画布造型与未手改 `Visual Slot` 并自动生成可回退版本快照的机制。
@@ -61,5 +61,13 @@ _Avoid_: Theme Task, Full Relayout, Live Preview Only
 _Avoid_: Auto-Wake on Theme Switch, Dedicated Audit Button
 
 **Session Lease（会话租约）**:
-单项目同时只绑定一个活跃对话监听器的排他租约机制，用于在非侧栏宿主（如 Antigravity）中将 `Workbench` 提交的任务自动唤醒回当前会话，并在新会话或侧栏接管时优雅退让。
+单项目同时只绑定一个活跃对话监听器的排他归属凭证，用于在非侧栏宿主中将 `Workbench` 提交的任务自动唤醒回当前会话，并在新会话或侧栏接管时显式退让。
 _Avoid_: Global Daemon, Manual Polling, Shared Lock
+
+**门禁（Gate）**:
+画布入库或交付导出前执行的确定性阻断检查（覆盖上游事实核查放行、双向文案对表、对比度、穿字重叠与可读字号下限），硬检查未通过即停止放行。
+_Avoid_: 守卫、闸门、护栏、防线、围栏、软警告
+
+**守卫（Guard）**:
+保护已确认文案、人工手改资产或工作台基础令牌不被并发写回与跨仓漂移破坏的确定性规则约束（含 `Text Guard` 与 `Asset Guard`）。
+_Avoid_: 门禁、闸门、护栏、防线、围栏、只读锁

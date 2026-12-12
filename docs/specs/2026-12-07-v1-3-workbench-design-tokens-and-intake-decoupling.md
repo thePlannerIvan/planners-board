@@ -105,7 +105,7 @@ We test **observable external behavior at existing high-level seams** rather tha
 - Converting canvas selection boxes, marquee, snap guides, or spatial annotation overlays to monochrome.
 - Modifying `planners-review-core` (which retains `dsh-tokens.css` compatibility for remaining consumers such as `keywords`) or `planners-form`.
 - Decoupling `planners-fact-check` from `by-page.md` intake (`planners-fact-check` is already a declared dependency).
-- Re-shooting public README showcase assets (`board-workbench.png`, `board-demo.gif`), running runtime skill sync (`publish_skills.py`), or pushing to GitHub (gated on post-implementation visual sign-off).
+- Re-shooting public README showcase assets (`board-workbench.png`, `board-demo.gif`), running local runtime skill sync, or pushing to GitHub (gated on post-implementation visual sign-off).
 - Adding new domain terms to `GLOSSARY.md`.
 
 ---

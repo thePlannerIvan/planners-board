@@ -1,4 +1,4 @@
-"""Seam 1 tests: unified check_svg guardrails, bidirectional copy audit, and board.py check + PNG/overview rendering."""
+"""Seam 1 tests: unified check_svg layout gate, bidirectional copy audit, and board.py check + PNG/overview rendering."""
 import json
 import os
 import struct
@@ -61,7 +61,7 @@ def _run_store(root, payload, *, browser=False):
     return res, json.loads(res.stdout)
 
 
-class CheckSvgGuardrailsTests(unittest.TestCase):
+class CheckSvgGateTests(unittest.TestCase):
     def test_clean_svg_with_tokens_passes_without_errors_or_warnings(self):
         from check_svg import validate_file
 
@@ -488,7 +488,7 @@ class BoardCheckCliAndOverviewTests(unittest.TestCase):
             self.assertFalse(bad_asset_out["ok"])
             self.assertEqual(bad_asset_out["code"], "asset_guard_violation")
 
-            # 3) Valid text & asset, but adds SVG hard error (emoji) -> check fails with exit 1 & renders PNG for Visual Fallback
+            # 3) Valid text & asset, but adds SVG hard error (emoji) -> check fails with exit 1 & renders PNG for Visual QA
             working.write_text(
                 '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
                 '  <rect id="bg" data-workbench-id="bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'

@@ -147,7 +147,7 @@ python3 scripts/board.py template extract /path/to/ref.pptx --project /path/to/p
 python3 scripts/board.py slot diagram --project /path/to/project --page p01 --spec /path/to/diagram.json
 python3 scripts/board.py slot chart --project /path/to/project --page p01 --spec /path/to/chart.json
 
-# 4. 原子入库、守卫校验与渲染 PNG/总览图
+# 4. 原子入库、守卫与门禁校验及渲染 PNG/总览图
 python3 scripts/board.py check /path/to/project --summary
 
 # 5. 打开 Workbench 审阅（DSH 侧栏加 --surface-only）与处理反馈结项
@@ -193,8 +193,8 @@ BOARD_BROWSER_TESTS=1 PPT_BROWSER_TESTS=1 python3 -B -m unittest discover -s scr
 
 ## 相关项目
 
-- [Planners Bypage](https://github.com/thePlannerIvan/planners-bypage) —— 上游逐页 PPT 文案、配图与核查工作台
-- [Planners Proposal](https://github.com/thePlannerIvan/planners-proposal) —— 商业提案策略共创与 Storyline 工作台
+- [Planners Bypage](https://github.com/thePlannerIvan/planners-bypage) —— 上游逐页 PPT 正文、内容示意图与事实核查门禁
+- [Planners Proposal](https://github.com/thePlannerIvan/planners-proposal) —— 商业提案策略与提案主线（Storyline）共创
 - [Planners Review Core](https://github.com/thePlannerIvan/planners-review-core) —— 双宿主审阅底座
 - [Planners Fact Check](https://github.com/thePlannerIvan/planners-fact-check) —— 来源台账与事实核查底座
 

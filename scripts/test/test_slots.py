@@ -301,12 +301,12 @@ def _ranked_bar_spec():
         "unit": "%",
         "xTitle": "Effort Share (%)",
         "xMax": 100,
-        "highlight": "Slot Compile + Visual Fallback",
+        "highlight": "Slot Compile + Visual QA",
         "data": [
             {"label": "Manual Ellipse Geometry", "value": 82},
             {"label": "Five-Step Store Ceremony", "value": 64},
             {"label": "Manual Legend & Ticks", "value": 51},
-            {"label": "Slot Compile + Visual Fallback", "value": 26, "highlight": True},
+            {"label": "Slot Compile + Visual QA", "value": 26, "highlight": True},
         ],
         "verdictRail": {
             "kicker": "VERDICT",
@@ -659,7 +659,7 @@ class BoardSlotCliAndDirtyGuardTests(unittest.TestCase):
             self.assertEqual(clean_recheck.returncode, 0, clean_recheck.stdout + clean_recheck.stderr)
             updated_hash = json.loads(clean_recheck.stdout)["slot_hash"]
 
-            # Simulate human / Visual Fallback manual edit inside the slot in slides/p01.svg
+            # Simulate human / Visual QA manual edit inside the slot in slides/p01.svg
             slide_path = proj / "slides" / "p01.svg"
             edited_svg = slide_path.read_text(encoding="utf-8").replace("Execution Base", "Manually Tuned Base")
             slide_path.write_text(edited_svg, encoding="utf-8")
@@ -736,6 +736,85 @@ class BoardSlotCliAndDirtyGuardTests(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0)
             payload = json.loads(res.stdout)
             self.assertEqual(payload["code"], "LAYOUT_ASPECT_MISMATCH")
+
+    def test_diagram_elk_without_explicit_box_adapts_to_portrait_and_square_canvases(self):
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            portrait_3layer_spec = {
+                "slot_id": "topo_portrait_auto",
+                "engine": "diagram",
+                "mode": "elk",
+                "edgeRouting": "ORTHOGONAL",
+                "nodes": [
+                    {"id": "intake", "role": "node", "label": "Intake", "sublabel": "Brief", "w": 240, "h": 110},
+                    {"id": "hub", "role": "hub", "label": "Canvas IR", "sublabel": "SVG Source", "w": 260, "h": 120},
+                    {"id": "export", "role": "apex", "label": "Delivery", "sublabel": "Workbench", "w": 240, "h": 110},
+                ],
+                "edges": [
+                    {"from": "intake", "to": "hub", "label": "Normalize"},
+                    {"from": "hub", "to": "export", "label": "Verify", "accent": True},
+                ],
+            }
+            horiz_2layer_spec = {
+                "slot_id": "topo_horiz_auto",
+                "engine": "diagram",
+                "mode": "elk",
+                "direction": "RIGHT",
+                "edgeRouting": "ORTHOGONAL",
+                "nodes": [
+                    {"id": "in", "role": "node", "label": "Input", "sublabel": "Source", "w": 240, "h": 110},
+                    {"id": "out", "role": "apex", "label": "Output", "sublabel": "Canvas", "w": 240, "h": 110},
+                ],
+                "edges": [
+                    {"from": "in", "to": "out", "label": "Compile", "accent": True},
+                ],
+            }
+
+            cases = [
+                ("portrait_3layer", 1080, 1920, portrait_3layer_spec),
+                ("portrait_horiz", 1080, 1920, horiz_2layer_spec),
+                ("square_horiz", 1080, 1080, horiz_2layer_spec),
+            ]
+            for label, cw, ch, spec_obj in cases:
+                spec_path = base / f"{label}.json"
+                spec_path.write_text(json.dumps(spec_obj, ensure_ascii=False), encoding="utf-8")
+                proj = base / f"{label}-proj"
+                self.assertEqual(
+                    _run_board("init", str(proj), "--title", f"{label} Deck", "--width", str(cw), "--height", str(ch)).returncode,
+                    0,
+                )
+                frag_out = base / f"{label}_frag.svg"
+                slot_res = _run_board(
+                    "slot",
+                    "diagram",
+                    "--project",
+                    str(proj),
+                    "--spec",
+                    str(spec_path),
+                    "--page",
+                    "p01",
+                    "--out",
+                    str(frag_out),
+                )
+                self.assertEqual(slot_res.returncode, 0, f"{label}: {slot_res.stdout}{slot_res.stderr}")
+
+                frag_root = ET.fromstring(frag_out.read_text(encoding="utf-8"))
+                rects = [el for el in frag_root.iter() if el.tag.split("}")[-1] == "rect"]
+                self.assertGreaterEqual(len(rects), 2)
+                max_right = max(float(r.get("x", "0")) + float(r.get("width", "0")) for r in rects)
+                min_left = min(float(r.get("x", "0")) for r in rects)
+                max_bottom = max(float(r.get("y", "0")) + float(r.get("height", "0")) for r in rects)
+                self.assertGreaterEqual(min_left, 0.0, f"{label} diagram overflowed left edge")
+                self.assertLessEqual(max_right, cw, f"{label} diagram overflowed right edge ({max_right} > {cw})")
+                self.assertLessEqual(max_bottom, ch, f"{label} diagram overflowed bottom edge ({max_bottom} > {ch})")
+
+                lint_res = _run_board("check", str(proj), "--pages", "p01", "--lint-only")
+                self.assertEqual(lint_res.returncode, 0, lint_res.stdout + lint_res.stderr)
+                lint_out = json.loads(lint_res.stdout)
+                self.assertTrue(lint_out["ok"], lint_out)
+                issue_codes = set(lint_out["pages"][0]["issue_codes"])
+                self.assertNotIn("OUT_OF_BOUNDS", issue_codes)
+                self.assertNotIn("TEXT_OUT_OF_BOUNDS", issue_codes)
 
     def test_ranked_bar_cjk_labels_clear_verdict_rail_and_reject_narrow_box(self):
         with tempfile.TemporaryDirectory() as raw:

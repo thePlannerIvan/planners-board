@@ -225,7 +225,7 @@ def compile_slot(
         "--out",
         str(tmp_out),
     ]
-    if engine == "chart" and project:
+    if project:
         canvas = project_frame(project).as_dict()
         cmd_args.extend(["--canvas-width", str(canvas["width"]), "--canvas-height", str(canvas["height"])])
 

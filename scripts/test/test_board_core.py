@@ -86,7 +86,7 @@ class CoreSkeletonAndIntakeTests(unittest.TestCase):
 
         top_help = _run_cli("--help")
         self.assertEqual(top_help.returncode, 0, top_help.stderr)
-        for sub in ("init", "state", "get", "add-page", "delete-page", "update-copy", "asset", "commit", "resolve", "slot", "check", "review", "export", "template", "wait"):
+        for sub in ("init", "state", "get", "add-page", "delete-page", "update-copy", "sync-upstream", "asset", "commit", "resolve", "slot", "check", "review", "export", "template", "wait"):
             sub_help = _run_cli(sub, "--help")
             self.assertEqual(sub_help.returncode, 0, f"{sub} --help failed: {sub_help.stderr}")
 
@@ -145,6 +145,120 @@ class CoreSkeletonAndIntakeTests(unittest.TestCase):
             self.assertEqual(img_data["order"], ["p01"])
             sa = json.loads((proj_img / "_internal" / "source" / "source_assets.json").read_text(encoding="utf-8"))
             self.assertEqual(sa["image_count"], 2)
+
+    def test_markdown_code_masking_path_containment_and_root_relative_docx_images(self):
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            outside_png = root / "outside_secret.png"
+            outside_png.write_bytes(_png_bytes(48, 48, (0xEE, 0x11, 0x22)))
+
+            doc_dir = root / "docs"
+            assets_dir = doc_dir / "assets"
+            assets_dir.mkdir(parents=True)
+            real_png = assets_dir / "valid_chart.png"
+            real_png_bytes = _png_bytes(64, 36, (0x11, 0x88, 0xCC))
+            real_png.write_bytes(real_png_bytes)
+
+            # 1) Markdown with frontmatter, backtick/tilde fences, and single/multi-backtick inline code image syntax
+            md_code = doc_dir / "guide.md"
+            md_code.write_text(
+                "---\n"
+                "title: Intake Guide\n"
+                "example: \"![fm_ghost](missing_fm.png)\"\n"
+                "---\n\n"
+                "# Markdown 导入规范\n\n"
+                "行内代码示例 `![alt](demo.png)` 以及双反引号 ``![alt2](../outside_secret.png)`` 均原样保留。\n\n"
+                "```markdown\n"
+                "![fenced_demo](demo_in_fence.png)\n"
+                "```\n\n"
+                "~~~\n"
+                "![tilde_demo](/nonexistent/tilde.png)\n"
+                "~~~\n\n"
+                "![真实图表](assets/valid_chart.png)\n",
+                encoding="utf-8",
+            )
+            proj_code = root / "proj-md-code"
+            res_code = _run_cli("init", str(proj_code), "--source", str(md_code))
+            self.assertEqual(res_code.returncode, 0, res_code.stdout + res_code.stderr)
+            sa_code = json.loads((proj_code / "_internal" / "source" / "source_assets.json").read_text(encoding="utf-8"))
+            self.assertEqual(sa_code["image_count"], 1)
+            self.assertEqual(sa_code["assets"][0]["sha256"], _sha256_bytes(real_png_bytes))
+            norm_md = (proj_code / "_internal" / "source" / "source.md").read_text(encoding="utf-8")
+            self.assertIn("`![alt](demo.png)`", norm_md)
+            self.assertIn("![fenced_demo](demo_in_fence.png)", norm_md)
+            starter_svg = (proj_code / "slides" / "p01.svg").read_text(encoding="utf-8")
+            self.assertIn("![alt](demo.png)", starter_svg)
+
+            # 2) External image paths escaping source document directory must be hard-rejected
+            escape_cases = [
+                ("rel_parent", "![escape](../outside_secret.png)"),
+                ("abs_path", f"![abs]({outside_png})"),
+                ("file_uri", f"![uri]({outside_png.as_uri()})"),
+            ]
+            symlink_path = assets_dir / "link_outside.png"
+            try:
+                symlink_path.symlink_to(outside_png)
+                escape_cases.append(("symlink_escape", "![sym](assets/link_outside.png)"))
+            except OSError:
+                pass
+
+            for idx, (label, img_tag) in enumerate(escape_cases):
+                bad_md = doc_dir / f"bad_{label}.md"
+                bad_md.write_text(f"# Escape {label}\n\n{img_tag}\n", encoding="utf-8")
+                bad_proj = root / f"proj-escape-{idx}"
+                res_bad = _run_cli("init", str(bad_proj), "--source", str(bad_md))
+                self.assertNotEqual(res_bad.returncode, 0, f"{label} should be rejected")
+                self.assertFalse(json.loads(res_bad.stdout)["ok"])
+                self.assertFalse(bad_proj.exists())
+
+            # 3) DOCX with root-relative (/word/media/...) and relative (media/...) targets extracts 100% of images
+            docx_path = root / "office_suite.docx"
+            img1_bytes = _png_bytes(120, 80, (0x22, 0x55, 0x99))
+            img2_bytes = _png_bytes(90, 90, (0x99, 0x44, 0x22))
+            rels_xml = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="/word/media/image1.png"/>'
+                '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image2.png"/>'
+                '</Relationships>'
+            )
+            doc_xml = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+                'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+                'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+                'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
+                '<w:body>'
+                '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>办公套件导入测试</w:t></w:r></w:p>'
+                '<w:p><w:r><w:drawing><wp:docPr id="1" name="RootRel" descr="根相对配图"/>'
+                '<a:graphic><a:graphicData><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+                '<pic:blipFill><a:blip r:embed="rId1"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>'
+                '</w:drawing></w:r></w:p>'
+                '<w:p><w:r><w:drawing><wp:docPr id="2" name="Rel" descr="标准相对配图"/>'
+                '<a:graphic><a:graphicData><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+                '<pic:blipFill><a:blip r:embed="rId2"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>'
+                '</w:drawing></w:r></w:p>'
+                '</w:body></w:document>'
+            )
+            with zipfile.ZipFile(docx_path, "w") as zf:
+                zf.writestr("word/_rels/document.xml.rels", rels_xml)
+                zf.writestr("word/document.xml", doc_xml)
+                zf.writestr("word/media/image1.png", img1_bytes)
+                zf.writestr("word/media/image2.png", img2_bytes)
+
+            proj_docx = root / "proj-docx"
+            res_docx = _run_cli("init", str(proj_docx), "--source", str(docx_path))
+            self.assertEqual(res_docx.returncode, 0, res_docx.stdout + res_docx.stderr)
+            sa_docx = json.loads((proj_docx / "_internal" / "source" / "source_assets.json").read_text(encoding="utf-8"))
+            self.assertEqual(sa_docx["image_count"], 2)
+            extracted_shas = [a["sha256"] for a in sa_docx["assets"]]
+            self.assertEqual(extracted_shas, [_sha256_bytes(img1_bytes), _sha256_bytes(img2_bytes)])
+            extracted_alts = [a["alt"] for a in sa_docx["assets"]]
+            self.assertEqual(extracted_alts, ["根相对配图", "标准相对配图"])
+            pc_docx = json.loads((proj_docx / "_internal" / "content" / "page_content.json").read_text(encoding="utf-8"))
+            self.assertEqual(pc_docx["pages"][0]["source_assets"], ["asset_001", "asset_002"])
 
 
 def _write_valid_bypage_bundle(planners_dir):
@@ -869,6 +983,97 @@ class TextGuardTests(unittest.TestCase):
             chk2 = _run_cli("check", str(proj), "--pages", "p01", "--summary")
             self.assertEqual(chk2.returncode, 0, chk2.stdout + chk2.stderr)
             self.assertEqual(json.loads(chk2.stdout)["pages"][0]["copy_status"], "matched")
+
+    def test_update_copy_activates_text_guard_and_copy_audit_after_unconfirmed_init(self):
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        from copy_audit import audit_copy
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+
+            # 1) Init from --title without --copy-confirmed, then lock copy via update-copy --confirmed-by-user
+            proj_title = root / "proj-from-title"
+            self.assertEqual(_run_cli("init", str(proj_title), "--title", "草稿标题").returncode, 0)
+            st0 = json.loads(_run_cli("state", str(proj_title)).stdout)
+            self.assertFalse(st0["pages"]["p01"]["input"]["copy_confirmed"])
+            self.assertFalse(st0.get("copy_confirmed", False))
+
+            lock_res = _run_cli(
+                "update-copy",
+                str(proj_title),
+                "--page",
+                "p01",
+                "--confirmed-by-user",
+                "--title",
+                "已锁定主标题",
+                "--content",
+                "高复购贡献 82% 核心营收。",
+            )
+            self.assertEqual(lock_res.returncode, 0, lock_res.stdout + lock_res.stderr)
+            st1 = json.loads(_run_cli("state", str(proj_title)).stdout)
+            self.assertTrue(st1["pages"]["p01"]["input"]["copy_confirmed"])
+            self.assertTrue(st1.get("copy_confirmed"))
+
+            pc1 = json.loads((proj_title / "_internal" / "content" / "page_content.json").read_text(encoding="utf-8"))
+            self.assertTrue(pc1["pages"][0]["copy_confirmed"])
+
+            p1_svg = proj_title / "slides" / "p01.svg"
+            valid_svg = (
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect id="bg" data-workbench-id="bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <text id="title" data-workbench-id="title" x="100" y="160" font-family="PingFang SC" font-size="44" fill="#111827">已锁定主标题</text>\n'
+                '  <text id="body" data-workbench-id="body" x="100" y="260" font-family="PingFang SC" font-size="24" fill="#374151">高复购贡献 82% 核心营收。</text>\n'
+                '</svg>\n'
+            )
+            p1_svg.write_text(valid_svg, encoding="utf-8")
+            chk_ok = _run_cli("check", str(proj_title), "--pages", "p01", "--summary")
+            self.assertEqual(chk_ok.returncode, 0, chk_ok.stdout + chk_ok.stderr)
+            self.assertEqual(json.loads(chk_ok.stdout)["pages"][0]["copy_status"], "matched")
+
+            # Tampering canvas text after update-copy must be blocked by Text Guard AND flagged by copy_audit
+            tampered_svg = valid_svg.replace("82%", "95%").replace("</svg>", '  <text id="rogue" x="100" y="360" font-family="PingFang SC" font-size="20" fill="#111827">擅自新增文案</text>\n</svg>')
+            p1_svg.write_text(tampered_svg, encoding="utf-8")
+
+            bad_commit = _run_cli("commit", str(proj_title), "--page", "p01")
+            self.assertNotEqual(bad_commit.returncode, 0)
+            self.assertEqual(json.loads(bad_commit.stdout)["code"], "text_guard_violation")
+
+            bad_check = _run_cli("check", str(proj_title), "--pages", "p01", "--lint-only")
+            self.assertNotEqual(bad_check.returncode, 0)
+            self.assertEqual(json.loads(bad_check.stdout)["code"], "text_guard_violation")
+
+            audit_res = audit_copy(proj_title, pc1["pages"][0], p1_svg)
+            self.assertEqual(audit_res["status"], "warning")
+            audit_codes = {i["code"] for i in audit_res["issues"]}
+            self.assertIn("COPY_NOT_IN_BASELINE", audit_codes)
+            self.assertIn("COPY_MISSING_FROM_SVG", audit_codes)
+
+            # 2) Init from plain 2-page Markdown without --copy-confirmed, then confirm pages via bare --confirmed-by-user
+            md = root / "plain.md"
+            md.write_text("# 提案\n\n## 第一页判断\n核心留存 68%。\n\n## 第二页路径\n聚焦私域触达。\n", encoding="utf-8")
+            proj_md = root / "proj-from-md"
+            self.assertEqual(_run_cli("init", str(proj_md), "--source", str(md)).returncode, 0)
+
+            res_p1 = _run_cli("update-copy", str(proj_md), "--page", "p01", "--confirmed-by-user")
+            self.assertEqual(res_p1.returncode, 0, res_p1.stdout + res_p1.stderr)
+            st_mid = json.loads(_run_cli("state", str(proj_md)).stdout)
+            self.assertTrue(st_mid["pages"]["p01"]["input"]["copy_confirmed"])
+            self.assertFalse(st_mid["pages"]["p02"]["input"]["copy_confirmed"])
+            self.assertFalse(st_mid.get("copy_confirmed"))
+
+            # Tampering p01 is immediately blocked by full check even before p02 is confirmed
+            md_p1 = proj_md / "slides" / "p01.svg"
+            md_p1.write_text(md_p1.read_text(encoding="utf-8").replace("68%", "99%"), encoding="utf-8")
+            bad_md_chk = _run_cli("check", str(proj_md), "--pages", "p01")
+            self.assertNotEqual(bad_md_chk.returncode, 0)
+            self.assertEqual(json.loads(bad_md_chk.stdout)["code"], "text_guard_violation")
+
+            # Confirming p02 flips project-level copy_confirmed to True
+            res_p2 = _run_cli("update-copy", str(proj_md), "--page", "p02", "--confirmed-by-user")
+            self.assertEqual(res_p2.returncode, 0, res_p2.stdout + res_p2.stderr)
+            st_all = json.loads(_run_cli("state", str(proj_md)).stdout)
+            self.assertTrue(st_all.get("copy_confirmed"))
 
 
 class AssetGuardAndUnlockedGeometryTests(unittest.TestCase):

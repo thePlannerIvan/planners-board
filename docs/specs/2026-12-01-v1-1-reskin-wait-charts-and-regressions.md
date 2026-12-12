@@ -88,7 +88,7 @@ Deliver a cohesive v1.1 upgrade to `planners-board` that keeps `Workbench` inter
   ```
 
 ### B. Board-Scoped `Session Lease` & Antigravity `wait` Wakeup
-- **Keep encapsulated in `planners-board`**: Implement the lease and listener entirely inside `planners-board` without modifying `planners-review-core` or `planners-ppt-hell`.
+- **Keep encapsulated in `planners-board`**: Implement the lease and listener entirely inside `planners-board` without modifying `planners-review-core` or predecessor slide tooling.
 - **Lease contract**: Maintain a single-project `Session Lease` record inside internal store state with `session_id` (defaulting to `ANTIGRAVITY_CONVERSATION_ID` when present), random `bind_token`, `runtime` (`antigravity` | `dsh` | `local`), `owner_pid`, `waiter` boolean, `acquired_at`, `expires_at`, and `superseded_by`.
   ```json
   {
@@ -142,17 +142,17 @@ Deliver a cohesive v1.1 upgrade to `planners-board` that keeps `Workbench` inter
      - *Prior art*: existing board core, template, slot, check, and export test suites in `planners-board`.
   2. **Real Browser + Dual-Host Workbench Seam (`Workbench` UI over local HTTP host & DSH `postMessage` bridge)**
      - *Covers*: Clicking a `Theme` in the browser executes zero-LLM `Instant Reskin`, updates canvas/rail immediately, supports undo/restore, protects dirty slots, and shows zero extra audit button/banner; top-bar `Session Lease` status indicator reflects connected vs offline state and delivers submit wakeups to `wait`; unreplayable conflict preserves unsent user text; background `add-page`/`delete-page` reloads cleanly; and multiline `<tspan>` `Shift+Enter` edits save and pass `Text Guard`.
-     - *Prior art*: existing real-host and DSH-bridge Playwright browser tests in `planners-board` and bug-regression browser tests in `planners-ppt-hell`.
+     - *Prior art*: existing real-host and DSH-bridge Playwright browser tests in `planners-board` and predecessor bug-regression browser tests.
 - **Hygiene & Library Gates**: Every change must continue passing the docs/hygiene suite (extended for ADRs `0006`–`0008`, new glossary terms, and 15 KB / positive-wording limits), skill static lint, and skill-library validation.
 
 ---
 
 ## Out of Scope
 
-- Adding peer skill pointers (`slide-copy`, `planners-method-wiki`) into `planners-board` (input copy is treated as already authored before entering the board).
-- Expanding `design_craft` with the 9 topological archetypes from `planners-ppt-hell`.
+- Adding peer skill pointers (`slide-copy`, `planners-methods`) into `planners-board` (input copy is treated as already authored before entering the board).
+- Expanding `design_craft` with the 9 topological archetypes from predecessor slide tooling.
 - Exposing a raw Vega-Lite JSON escape hatch in the `chart` `Slot Adapter`.
-- Modifying `planners-review-core` shared runtime or `planners-ppt-hell`.
+- Modifying `planners-review-core` shared runtime or predecessor slide tooling.
 - Deterministic auto-relayout when switching `Golden Layout` (layout changes stay model-driven).
 - Adding any dedicated UI button or banner for `Deferred Visual Audit`.
 - Removing `disable-model-invocation: true` (skill stays user-invoked until real-project validation is complete).
@@ -162,4 +162,4 @@ Deliver a cohesive v1.1 upgrade to `planners-board` that keeps `Workbench` inter
 ## Further Notes
 
 - **Prototype Validation**: A standalone throwaway HTTP prototype built against `planners-board`'s live `tokens.css`, `svg_style_inline`, and `slot_diagram` / `slot_chart` bundles confirmed sub-second zero-LLM theme switching (~250 ms across 4 pages with 3 live slots), clean `ellipse → pill` and bar radius reskinning, and `data-slot-hash` dirty protection. That scratch server can be stopped once implementation begins.
-- **Publish Discipline**: Keep all implementation and tests inside `02-skills-library/03-design-delivery/planners-board/` during local testing; defer library publishing/syncing until real-project validation passes and the user approves.
+- **Publish Discipline**: Keep all implementation and tests inside the `planners-board` skill directory during local testing; defer library publishing/syncing until real-project validation passes and the user approves.

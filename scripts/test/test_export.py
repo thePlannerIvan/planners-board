@@ -446,5 +446,229 @@ class FrozenSnapshotExportTests(unittest.TestCase):
             self.assertIn("Generic font-family", str(ctx.exception))
             self.assertFalse(bad_out.exists())
 
+    def test_semantic_snapshot_binding_upstream_missing_block_and_sync_upstream_recovery(self):
+        from pptx import Presentation
+        from test.test_board_core import _sha256_bytes, _write_valid_bypage_bundle
+        from lib.common import node_binary
+        from lib.planners_modules import module_script
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            bundle = _write_valid_bypage_bundle(root / ".planners")
+            proj = root / "bypage-snap-proj"
+            init_res = _run_cli("init", str(proj), "--source", str(bundle["by_page"]))
+            self.assertEqual(init_res.returncode, 0, init_res.stdout + init_res.stderr)
+
+            # 1) Replace starter placeholder SVG with formal multi-card designed SVG keeping verbatim confirmed copy & registered asset
+            working = proj / "slides" / "p01.svg"
+            formal_svg = (
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect id="canvas_bg" data-workbench-id="canvas_bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <text id="chrome_kicker" data-workbench-id="chrome_kicker" data-role="chrome" x="96" y="76" font-family="PingFang SC" font-size="16" fill="#6B7280">CHAPTER 01</text>\n'
+                '  <text id="hero_headline" data-workbench-id="hero_headline" x="96" y="140" font-family="PingFang SC" font-size="44" font-weight="700" fill="#111827">\n'
+                '    <tspan x="96" dy="0">复购率达到</tspan>\n'
+                '    <tspan x="96" dy="54">65%</tspan>\n'
+                '  </text>\n'
+                '  <text id="hero_metric" data-workbench-id="hero_metric" x="96" y="340" font-family="PingFang SC" font-size="96" font-weight="800" fill="#E24B2B">65%</text>\n'
+                '  <text id="card_line_1" data-workbench-id="card_line_1" x="96" y="460" font-family="PingFang SC" font-size="24" fill="#1F2937">调研样本 120 人中 78 人愿意复购，</text>\n'
+                '  <text id="card_line_2" data-workbench-id="card_line_2" x="96" y="510" font-family="PingFang SC" font-size="24" fill="#1F2937">占比 65%。</text>\n'
+                '  <g data-slot-id="c_01" data-slot-engine="chart">\n'
+                '    <text id="ax_0" data-workbench-id="ax_0" data-role="axis-tick" x="96" y="820" font-family="PingFang SC" font-size="14" fill="#6B7280">0%</text>\n'
+                '    <text id="ax_100" data-workbench-id="ax_100" data-role="axis-tick" x="520" y="820" font-family="PingFang SC" font-size="14" fill="#6B7280">100%</text>\n'
+                '  </g>\n'
+                '  <image id="ev_card" data-workbench-id="ev_card" x="1100" y="260" width="640" height="360" preserveAspectRatio="xMidYMid meet" href="../_internal/source/assets/asset_001.png"/>\n'
+                '  <text id="chrome_page" data-workbench-id="chrome_page" data-role="chrome" x="1824" y="1032" text-anchor="end" font-family="PingFang SC" font-size="16" fill="#9CA3AF">01 / 01</text>\n'
+                '</svg>\n'
+            )
+            working.write_text(formal_svg, encoding="utf-8")
+            c_res = _run_cli("commit", str(proj), "--page", "p01")
+            self.assertEqual(c_res.returncode, 0, c_res.stdout + c_res.stderr)
+            formal_rev = json.loads(c_res.stdout)["revision"]
+
+            snap_res, snap_data = _run_store(proj, {"op": "snapshot", "operation_id": "op_sem_snap_1", "purpose": "slides"})
+            self.assertEqual(snap_res.returncode, 0, snap_res.stdout + snap_res.stderr)
+            self.assertTrue(snap_data["ok"], snap_data)
+            self.assertEqual(snap_data["content_binding"], "baseline", snap_data["pages"][0]["content_delta"])
+            self.assertEqual(snap_data["pages"][0]["content_delta"], [])
+            self.assertEqual(snap_data["pages"][0]["fact_audit_coverage"], "upstream_binding")
+
+            # 2) Actual semantic text edit in Workbench still flags changed_needs_check
+            ed_res, ed_data = _run_store(
+                proj,
+                {
+                    "op": "apply_edits",
+                    "operation_id": "op_sem_human_edit",
+                    "page_key": "p01",
+                    "base_revision": formal_rev,
+                    "author": "human",
+                    "edits": [{"element_id": "hero_metric", "kind": "text", "value": "72%"}],
+                },
+                browser=True,
+            )
+            self.assertEqual(ed_res.returncode, 0, ed_res.stdout + ed_res.stderr)
+            snap_div_res, snap_div = _run_store(proj, {"op": "snapshot", "operation_id": "op_sem_snap_div", "purpose": "slides"})
+            self.assertEqual(snap_div_res.returncode, 0)
+            self.assertEqual(snap_div["content_binding"], "changed_needs_check")
+            self.assertTrue(snap_div["pages"][0]["content_delta"])
+            self.assertEqual(snap_div["pages"][0]["fact_audit_coverage"], "upstream_baseline_only")
+
+            # Restore back to clean formal_rev
+            rest_res, _ = _run_store(
+                proj,
+                {
+                    "op": "restore",
+                    "operation_id": "op_sem_restore",
+                    "page_key": "p01",
+                    "base_revision": ed_data["revision"],
+                    "revision": formal_rev,
+                },
+                browser=True,
+            )
+            self.assertEqual(rest_res.returncode, 0)
+
+            # 3) Deleting upstream by-page.md or fact-audit.json MUST NOT silently bypass binding check
+            by_page_backup = bundle["by_page"].read_bytes()
+            bundle["by_page"].unlink()
+            miss_snap_res, miss_snap = _run_store(proj, {"op": "snapshot", "operation_id": "op_miss_bypage", "purpose": "slides"})
+            self.assertNotEqual(miss_snap_res.returncode, 0)
+            self.assertFalse(miss_snap["ok"])
+            self.assertEqual(miss_snap["code"], "upstream_missing")
+
+            miss_exp = _run_cli("export", str(proj), "--format", "pptx")
+            self.assertNotEqual(miss_exp.returncode, 0)
+            self.assertEqual(json.loads(miss_exp.stdout)["code"], "upstream_missing")
+
+            bundle["by_page"].write_bytes(by_page_backup)
+            audit_backup = bundle["audit_path"].read_bytes()
+            bundle["audit_path"].unlink()
+            miss_aud_res, miss_aud = _run_store(proj, {"op": "snapshot", "operation_id": "op_miss_audit", "purpose": "slides"})
+            self.assertNotEqual(miss_aud_res.returncode, 0)
+            self.assertEqual(miss_aud["code"], "upstream_missing")
+            bundle["audit_path"].write_bytes(audit_backup)
+
+            # 4) Legitimate upstream revision -> blocked until audited + sync-upstream -> unlocks snapshot & export
+            revised_bypage = (
+                bundle["by_page_text"]
+                .replace("复购率达到 65%", "复购率达到 70%")
+                .replace("78 人愿意复购，占比 65%", "84 人愿意复购，占比 70%")
+            )
+            bundle["by_page"].write_text(revised_bypage, encoding="utf-8")
+
+            chg_snap_res, chg_snap = _run_store(proj, {"op": "snapshot", "operation_id": "op_chg_bypage", "purpose": "slides"})
+            self.assertNotEqual(chg_snap_res.returncode, 0)
+            self.assertEqual(chg_snap["code"], "upstream_changed")
+
+            # sync-upstream before re-running fact-check must fail gate
+            premature_sync = _run_cli("sync-upstream", str(proj))
+            self.assertNotEqual(premature_sync.returncode, 0)
+
+            # Update source + surface + fact-audit legitimately
+            node = node_binary()
+            fact_check_cli = module_script("planners-fact-check", "scripts/fact-check.mjs")
+            (root / ".planners" / "sources" / "survey.md").write_text(
+                "调研样本 120 人中 84 人愿意复购，占比 70%。\n消费者调研报告 P12（2026-11）。\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                subprocess.run(
+                    [
+                        node, str(fact_check_cli), "ledger", "register", str(bundle["source_index_path"]),
+                        "--id", "src-survey", "--path", "survey.md", "--kind", "document",
+                        "--role", "消费者调研原始报告", "--provenance", "source", "--stamp",
+                    ],
+                    capture_output=True,
+                    text=True,
+                ).returncode,
+                0,
+            )
+            self.assertEqual(
+                subprocess.run(
+                    [
+                        node, str(fact_check_cli), "surface", str(bundle["by_page"]),
+                        "--source-index", str(bundle["source_index_path"]), "--out", str(bundle["surface_path"]),
+                    ],
+                    capture_output=True,
+                    text=True,
+                ).returncode,
+                0,
+            )
+            new_source_index = json.loads(bundle["source_index_path"].read_text(encoding="utf-8"))
+            new_surface = json.loads(bundle["surface_path"].read_text(encoding="utf-8"))
+            new_suspects = [
+                {
+                    "id": "s1",
+                    "surface": "占比 70%",
+                    "kind": "miscalc",
+                    "class": "derived",
+                    "check": {
+                        "op": "pct",
+                        "numerator": 84,
+                        "denominator": 120,
+                        "reported": "70%",
+                        "recomputed": "70%",
+                        "agrees": True,
+                    },
+                    "evidence": {"source_id": "src-survey", "anchor": {"kind": "line", "value": "1"}},
+                    "verdict": "correct",
+                    "decided_by": "agent",
+                    "location": {"page": 1, "line": 10},
+                    "finding": "84/120=70%",
+                }
+            ]
+            for u in new_surface.get("unmatched_in_sources") or []:
+                new_suspects.append(
+                    {
+                        "id": u["id"],
+                        "surface_id": u["id"],
+                        "surface": str(u["surface"]),
+                        "kind": "unsourced",
+                        "class": "non_factual",
+                        "verdict": "correct",
+                        "decided_by": "agent",
+                        "note": "结构/版式编号",
+                    }
+                )
+            new_audit = {
+                **bundle["audit_payload"],
+                "artifact": {"path": "by-page.md", "sha256": _sha256_bytes(revised_bypage.encode("utf-8"))},
+                "surface": {
+                    "path": "surface.json",
+                    "sha256": new_surface["surface_sha256"],
+                    "unmatched_count": len(new_surface.get("unmatched_in_sources") or []),
+                },
+                "source_index": {
+                    "path": "source-index.json",
+                    "index_sha256": new_source_index["index_sha256"],
+                    "read_at": "2026-12-11",
+                },
+                "suspects": new_suspects,
+            }
+            bundle["audit_path"].write_text(json.dumps(new_audit, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            sync_res = _run_cli("sync-upstream", str(proj))
+            self.assertEqual(sync_res.returncode, 0, sync_res.stdout + sync_res.stderr)
+            sync_out = json.loads(sync_res.stdout)
+            self.assertTrue(sync_out["ok"])
+            self.assertEqual(sync_out["synced_pages"], ["p01"])
+
+            # Update slide SVG to match revised 70% / 84 人 copy, commit, snapshot, and export
+            working.write_text(
+                formal_svg.replace("65%", "70%").replace("78 人", "84 人"),
+                encoding="utf-8",
+            )
+            self.assertEqual(_run_cli("commit", str(proj), "--page", "p01").returncode, 0)
+
+            snap2_res, snap2 = _run_store(proj, {"op": "snapshot", "operation_id": "op_sem_snap_2", "purpose": "slides"})
+            self.assertEqual(snap2_res.returncode, 0, snap2_res.stdout + snap2_res.stderr)
+            self.assertEqual(snap2["content_binding"], "baseline", snap2["pages"][0]["content_delta"])
+            self.assertEqual(snap2["pages"][0]["content_delta"], [])
+
+            exp_ok = _run_cli("export", str(proj), "--format", "pptx")
+            self.assertEqual(exp_ok.returncode, 0, exp_ok.stdout + exp_ok.stderr)
+            prs = Presentation(json.loads(exp_ok.stdout)["output_path"])
+            exported_text = "\n".join(s.text_frame.text for s in prs.slides[0].shapes if s.has_text_frame)
+            self.assertIn("70%", exported_text)
+            self.assertIn("84 人", exported_text)
+
 
 

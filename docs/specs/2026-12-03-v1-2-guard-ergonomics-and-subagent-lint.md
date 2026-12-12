@@ -151,4 +151,4 @@ Deliver a focused, non-restrictive v1.2 ergonomics release for `planners-board` 
 ## Further Notes
 
 - **Hygiene Constraints**: Keep total `references/` size under 15 KB and ensure zero prohibitive wording violations when editing `SKILL.md`, `design_craft.md`, and `workflow.md`.
-- **Publishing Discipline**: Run full `planners-board` `unittest` suite and `validate_library.py` before syncing local Codex/Antigravity runtimes via `publish_skills.py --target all`; confirm with the user whether to also push the updated skill to the private GitHub repository `thePlannerIvan/planners-board`.
+- **Publishing Discipline**: Run full `planners-board` `unittest` suite and library validation gate before syncing local Codex/Antigravity runtimes; confirm with the user whether to also push the updated skill to the GitHub repository `thePlannerIvan/planners-board`.
