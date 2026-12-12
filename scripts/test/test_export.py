@@ -670,5 +670,67 @@ class FrozenSnapshotExportTests(unittest.TestCase):
             self.assertIn("70%", exported_text)
             self.assertIn("84 人", exported_text)
 
+    def test_assert_written_artifact_and_export_magic_header_guards(self):
+        import hashlib
+
+        sys.path.insert(0, str(SKILL_ROOT / "scripts"))
+        from lib.common import assert_written_artifact
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+
+            # 1) assert_written_artifact enforces existence, size > 0, and format magic/root structure
+            empty_pdf = root / "empty.pdf"
+            empty_pdf.write_bytes(b"")
+            with self.assertRaises(ValueError):
+                assert_written_artifact(empty_pdf, "pdf")
+
+            fake_pdf = root / "fake.pdf"
+            fake_pdf.write_bytes(b"%PDF-1.4\ntruncated-without-eof")
+            with self.assertRaises(ValueError):
+                assert_written_artifact(fake_pdf, "pdf")
+
+            fake_pptx = root / "fake.pptx"
+            fake_pptx.write_bytes(b"not-a-zip")
+            with self.assertRaises(ValueError):
+                assert_written_artifact(fake_pptx, "pptx")
+
+            bad_svg = root / "bad.svg"
+            bad_svg.write_text("<div>not svg</div>", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                assert_written_artifact(bad_svg, "svg")
+
+            bad_json = root / "bad.json"
+            bad_json.write_text("\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                assert_written_artifact(bad_json, "json")
+
+            # 2) Cached export record pointing to a corrupted 5-byte "%PDF-" shell without %%EOF is rejected on re-export
+            proj = root / "corrupt-pdf-cache-proj"
+            self.assertEqual(_run_cli("init", str(proj), "--title", "Artifact Guard Deck").returncode, 0)
+            exp1 = _run_cli("export", str(proj), "--format", "pptx")
+            self.assertEqual(exp1.returncode, 0, exp1.stdout + exp1.stderr)
+            rec1 = json.loads(exp1.stdout)
+            assert_written_artifact(proj / "final_deck.pptx", "pptx")
+
+            # Simulate a damaged recorded PDF entry whose sha256 matches a 6-byte stub "%PDF-\n" (missing %%EOF)
+            job_dir = Path(rec1["output_path"]).parent
+            corrupt_pdf = job_dir / "final_deck.pdf"
+            stub_bytes = b"%PDF-\n"
+            corrupt_pdf.write_bytes(stub_bytes)
+            rec_json_path = job_dir / "export.json"
+            rec_doc = json.loads(rec_json_path.read_text(encoding="utf-8"))
+            rec_doc["pdf_output_path"] = str(corrupt_pdf)
+            rec_doc["pdf_sha256"] = hashlib.sha256(stub_bytes).hexdigest()
+            rec_doc["format"] = "both"
+            rec_json_path.write_text(json.dumps(rec_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            re_exp = _run_cli("export", str(proj), "--snapshot", rec1["snapshot_path"], "--format", "pdf")
+            self.assertNotEqual(re_exp.returncode, 0, f"Expected damaged stub PDF to fail validation: {re_exp.stdout}")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
 
 

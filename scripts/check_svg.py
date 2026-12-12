@@ -2,6 +2,7 @@
 """Deterministic SVG layout and readability gate for planners-board."""
 import argparse
 import base64
+import colorsys
 import io
 import json
 import math
@@ -61,23 +62,108 @@ _FULLWIDTH_NARROW_PUNCT = frozenset("（）【】「」『』：；，。、“�
 MARGIN = 60.0
 MODE_FLOOR = {"讲": 14.0, "读": 12.0}
 DEFAULT_MODE = "读"
+LOW_OPACITY_BACKDROP_CUTOFF = 0.35
+_DECORATIVE_ROLES = frozenset({"chrome", "watermark", "backdrop", "decorative"})
+_DECORATIVE_CLASSES = frozenset({"watermark", "backdrop", "decorative", "bg-text", "ghost"})
+_PRIMARY_COPY_IDS = frozenset({"title", "headline", "hero_headline", "heading", "conclusion", "takeaway", "body", "summary"})
+CANONICAL_WATERMARK = "阿祖不看 TVC · demyth.info"
+_FOOTER_WATERMARK_RE = re.compile(
+    r"(?:confidential|draft|^\s*(?:p|page\s*)?\d{1,3}(?:\s*/\s*\d{1,3})?\s*$)",
+    re.I,
+)
 
 _NAMED_RGB = {
     "white": (255, 255, 255),
     "black": (0, 0, 0),
-    "yellow": (255, 255, 0),
-    "lightyellow": (255, 255, 224),
+    "gray": (128, 128, 128),
+    "grey": (128, 128, 128),
+    "silver": (192, 192, 192),
+    "lightgray": (211, 211, 211),
+    "lightgrey": (211, 211, 211),
+    "darkgray": (169, 169, 169),
+    "darkgrey": (169, 169, 169),
+    "dimgray": (105, 105, 105),
+    "dimgrey": (105, 105, 105),
+    "slategray": (112, 128, 144),
+    "slategrey": (112, 128, 144),
+    "lightslategray": (119, 136, 153),
+    "lightslategrey": (119, 136, 153),
+    "gainsboro": (220, 220, 220),
+    "whitesmoke": (245, 245, 245),
+    "snow": (255, 250, 250),
+    "ivory": (255, 255, 240),
+    "floralwhite": (255, 250, 240),
+    "linen": (250, 240, 230),
+    "beige": (245, 245, 220),
+    "antiquewhite": (250, 235, 215),
+    "cornsilk": (255, 248, 220),
     "lemonchiffon": (255, 250, 205),
     "lightgoldenrodyellow": (250, 250, 210),
-    "cornsilk": (255, 248, 220),
+    "lightyellow": (255, 255, 224),
+    "yellow": (255, 255, 0),
     "gold": (255, 215, 0),
     "khaki": (240, 230, 140),
     "palegoldenrod": (238, 232, 170),
-    "ivory": (255, 255, 240),
-    "snow": (255, 250, 250),
-    "whitesmoke": (245, 245, 245),
+    "orange": (255, 165, 0),
+    "darkorange": (255, 140, 0),
+    "coral": (255, 127, 80),
+    "tomato": (255, 99, 71),
+    "orangered": (255, 69, 0),
+    "red": (255, 0, 0),
+    "crimson": (220, 20, 60),
+    "firebrick": (178, 34, 34),
+    "darkred": (139, 0, 0),
+    "maroon": (128, 0, 0),
+    "pink": (255, 192, 203),
+    "lightpink": (255, 182, 193),
+    "hotpink": (255, 105, 180),
+    "deeppink": (255, 20, 147),
+    "lavender": (230, 230, 250),
+    "thistle": (216, 191, 216),
+    "plum": (221, 160, 221),
+    "violet": (238, 130, 238),
+    "fuchsia": (255, 0, 255),
+    "magenta": (255, 0, 255),
+    "purple": (128, 0, 128),
+    "indigo": (75, 0, 130),
+    "cyan": (0, 255, 255),
+    "aqua": (0, 255, 255),
+    "lightcyan": (224, 255, 255),
+    "paleturquoise": (175, 238, 238),
+    "aquamarine": (127, 255, 212),
+    "turquoise": (64, 224, 208),
+    "teal": (0, 128, 128),
     "aliceblue": (240, 248, 255),
     "ghostwhite": (248, 248, 255),
+    "azure": (240, 255, 255),
+    "mintcream": (245, 255, 250),
+    "honeydew": (240, 255, 240),
+    "lightblue": (173, 216, 230),
+    "powderblue": (176, 224, 230),
+    "skyblue": (135, 206, 235),
+    "lightskyblue": (135, 206, 250),
+    "deepskyblue": (0, 191, 255),
+    "dodgerblue": (30, 144, 255),
+    "cornflowerblue": (100, 149, 237),
+    "steelblue": (70, 130, 180),
+    "royalblue": (65, 105, 225),
+    "blue": (0, 0, 255),
+    "mediumblue": (0, 0, 205),
+    "darkblue": (0, 0, 139),
+    "navy": (0, 0, 128),
+    "midnightblue": (25, 25, 112),
+    "lime": (0, 255, 0),
+    "limegreen": (50, 205, 50),
+    "palegreen": (152, 251, 152),
+    "lightgreen": (144, 238, 144),
+    "seagreen": (46, 139, 87),
+    "forestgreen": (34, 139, 34),
+    "green": (0, 128, 0),
+    "darkgreen": (0, 100, 0),
+    "olive": (128, 128, 0),
+    "tan": (210, 180, 140),
+    "wheat": (245, 222, 179),
+    "brown": (165, 42, 42),
 }
 
 
@@ -141,13 +227,16 @@ def _is_in_non_rendering_container(node, parent_map):
 
 def _is_hidden_node(node, parent_map):
     cur = node
+    seen_vis = None
     while cur is not None:
         if _local_tag(cur) in _NON_RENDERING_TAGS:
             return True
         if cur.get("display") == "none":
             return True
+        if seen_vis is None and cur.get("visibility") is not None:
+            seen_vis = str(cur.get("visibility")).strip().lower()
         cur = parent_map.get(cur)
-    return False
+    return seen_vis in ("hidden", "collapse")
 
 
 def _attr_value(node, parent_map, prop):
@@ -175,24 +264,42 @@ def _get_accumulated_transform(node, parent_map):
     return acc
 
 
+def _parse_alpha_token(tok):
+    s = str(tok).strip()
+    if s.endswith("%"):
+        return max(0.0, min(1.0, float(s[:-1]) / 100.0))
+    return max(0.0, min(1.0, float(s)))
+
+
 def _parse_rgb_color(value):
     if not value:
         return None
     low = str(value).strip().lower()
-    if not low or low in ("none", "transparent") or low.startswith(("url(", "var(")):
+    if not low or low == "none" or low.startswith(("url(", "var(")):
         return None
+    if low == "transparent":
+        return (0, 0, 0, 0.0)
     if low in _NAMED_RGB:
         r, g, b = _NAMED_RGB[low]
         return (r, g, b, 1.0)
     if re.fullmatch(r"#[0-9a-f]{3}", low):
         return (int(low[1] * 2, 16), int(low[2] * 2, 16), int(low[3] * 2, 16), 1.0)
+    if re.fullmatch(r"#[0-9a-f]{4}", low):
+        return (int(low[1] * 2, 16), int(low[2] * 2, 16), int(low[3] * 2, 16), int(low[4] * 2, 16) / 255.0)
     if re.fullmatch(r"#[0-9a-f]{6}", low):
         return (int(low[1:3], 16), int(low[3:5], 16), int(low[5:7], 16), 1.0)
     if re.fullmatch(r"#[0-9a-f]{8}", low):
         return (int(low[1:3], 16), int(low[3:5], 16), int(low[5:7], 16), int(low[7:9], 16) / 255.0)
     match = re.fullmatch(r"rgba?\(\s*([^)]+)\s*\)", low)
     if match:
-        parts = [p.strip() for p in match.group(1).split(",")]
+        inner = match.group(1).strip()
+        if "," in inner:
+            parts = [p.strip() for p in inner.split(",")]
+        elif "/" in inner:
+            rgb_part, a_part = inner.split("/", 1)
+            parts = rgb_part.split() + [a_part.strip()]
+        else:
+            parts = inner.split()
         if len(parts) in (3, 4):
             def _chan(tok):
                 if tok.endswith("%"):
@@ -201,66 +308,318 @@ def _parse_rgb_color(value):
 
             try:
                 r, g, b = _chan(parts[0]), _chan(parts[1]), _chan(parts[2])
-                a = float(parts[3]) if len(parts) == 4 else 1.0
-                return (r, g, b, max(0.0, min(1.0, a)))
+                a = _parse_alpha_token(parts[3]) if len(parts) == 4 else 1.0
+                return (r, g, b, a)
+            except ValueError:
+                return None
+    hsl_match = re.fullmatch(r"hsla?\(\s*([^)]+)\s*\)", low)
+    if hsl_match:
+        inner = hsl_match.group(1).strip()
+        if "," in inner:
+            parts = [p.strip() for p in inner.split(",")]
+        elif "/" in inner:
+            hsl_part, a_part = inner.split("/", 1)
+            parts = hsl_part.split() + [a_part.strip()]
+        else:
+            parts = inner.split()
+        if len(parts) in (3, 4):
+            try:
+                h_str = parts[0]
+                if h_str.endswith("turn"):
+                    h_deg = float(h_str[:-4]) * 360.0
+                elif h_str.endswith("rad"):
+                    h_deg = math.degrees(float(h_str[:-3]))
+                elif h_str.endswith("deg"):
+                    h_deg = float(h_str[:-3])
+                else:
+                    h_deg = float(h_str)
+                s_str, l_str = parts[1], parts[2]
+                if not (s_str.endswith("%") and l_str.endswith("%")):
+                    return None
+                s_val = max(0.0, min(1.0, float(s_str[:-1]) / 100.0))
+                l_val = max(0.0, min(1.0, float(l_str[:-1]) / 100.0))
+                rf, gf, bf = colorsys.hls_to_rgb((h_deg % 360.0) / 360.0, l_val, s_val)
+                a = _parse_alpha_token(parts[3]) if len(parts) == 4 else 1.0
+                return (int(round(rf * 255.0)), int(round(gf * 255.0)), int(round(bf * 255.0)), a)
             except ValueError:
                 return None
     return None
 
 
-def _srgb_luma(rgb):
-    return (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255.0
+def _accumulated_group_opacity(node, parent_map):
+    acc = 1.0
+    cur = node
+    while cur is not None:
+        raw_op = cur.get("opacity")
+        if raw_op is not None:
+            acc *= _parse_alpha_token(raw_op) if "%" in str(raw_op) else max(0.0, min(1.0, _parse_float(raw_op, 1.0)))
+        cur = parent_map.get(cur)
+    return acc
 
 
-def _rgb_hsv(rgb):
-    r, g, b = rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0
-    mx, mn = max(r, g, b), min(r, g, b)
-    diff = mx - mn
-    if diff == 0:
-        h = 0.0
-    elif mx == r:
-        h = (60.0 * ((g - b) / diff) + 360.0) % 360.0
-    elif mx == g:
-        h = (60.0 * ((b - r) / diff) + 120.0) % 360.0
-    else:
-        h = (60.0 * ((r - g) / diff) + 240.0) % 360.0
-    s = 0.0 if mx == 0 else diff / mx
-    return (h, s, mx)
+def _effective_fill_alpha(node, parent_map, color_alpha=1.0):
+    raw_fop = _attr_value(node, parent_map, "fill-opacity")
+    fop = (_parse_alpha_token(raw_fop) if "%" in str(raw_fop) else max(0.0, min(1.0, _parse_float(raw_fop, 1.0)))) if raw_fop is not None else 1.0
+    return _accumulated_group_opacity(node, parent_map) * fop * max(0.0, min(1.0, float(color_alpha)))
 
 
-def _is_high_luma_yellow(rgb):
-    if rgb is None or rgb[3] <= 0.1:
+def _blend_rgb(fg_rgb, bg_rgb, alpha):
+    a = max(0.0, min(1.0, float(alpha)))
+    inv = 1.0 - a
+    return (
+        float(fg_rgb[0]) * a + float(bg_rgb[0]) * inv,
+        float(fg_rgb[1]) * a + float(bg_rgb[1]) * inv,
+        float(fg_rgb[2]) * a + float(bg_rgb[2]) * inv,
+    )
+
+
+def _srgb_channel_to_linear(channel):
+    c = max(0.0, min(1.0, float(channel) / 255.0))
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _relative_luminance(rgb):
+    return (
+        0.2126 * _srgb_channel_to_linear(rgb[0])
+        + 0.7152 * _srgb_channel_to_linear(rgb[1])
+        + 0.0722 * _srgb_channel_to_linear(rgb[2])
+    )
+
+
+def _wcag_contrast_ratio(lum_a, lum_b):
+    lighter, darker = max(lum_a, lum_b), min(lum_a, lum_b)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _is_bold_font_weight(weight_val):
+    low = str(weight_val or "").strip().lower()
+    if low in ("bold", "bolder"):
+        return True
+    try:
+        return float(low) >= 700.0
+    except ValueError:
         return False
-    h, s, _ = _rgb_hsv(rgb)
-    return _srgb_luma(rgb) > 0.70 and 38.0 <= h <= 78.0 and s >= 0.25
 
 
-def _gradient_luma(root, url_value):
-    match = re.search(r"url\(\s*#([^)\s]+)\s*\)", str(url_value or ""))
-    if not match:
-        return None
-    grad_id = match.group(1)
+def _is_wcag_large_text(effective_font_size, weight_val):
+    if effective_font_size >= 24.0 - 1e-6:
+        return True
+    return _is_bold_font_weight(weight_val) and effective_font_size >= 19.0 - 1e-6
+
+
+_PATH_TOKEN_RE = re.compile(r"[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d*\.)?\d+(?:[eE][-+]?\d+)?")
+
+
+def _parse_coord_or_pct(raw, default_val, span=1.0):
+    if raw is None:
+        return default_val
+    s = str(raw).strip()
+    if not s:
+        return default_val
+    if s.endswith("%"):
+        return (float(s[:-1]) / 100.0) * span
+    return float(s)
+
+
+def _build_gradient_index(root):
+    raw_nodes = {}
     for node in root.iter():
-        if _local_tag(node) in ("linearGradient", "radialGradient") and node.get("id") == grad_id:
-            lumas = []
-            for stop in node:
-                if _local_tag(stop) != "stop":
-                    continue
-                rgba = _parse_rgb_color(stop.get("stop-color"))
-                if rgba and rgba[3] >= 0.5:
-                    lumas.append(_srgb_luma(rgba))
-            return min(lumas) if lumas else None
-    return None
+        if _local_tag(node) in ("linearGradient", "radialGradient") and node.get("id"):
+            raw_nodes[node.get("id")] = node
+
+    def _stops_for(gid, visited=None):
+        visited = visited or set()
+        if gid in visited or gid not in raw_nodes:
+            return []
+        visited.add(gid)
+        gnode = raw_nodes[gid]
+        stops = []
+        last_off = 0.0
+        for child in gnode:
+            if _local_tag(child) != "stop":
+                continue
+            off_raw = child.get("offset")
+            off = _parse_coord_or_pct(off_raw, last_off, span=1.0)
+            off = max(last_off, min(1.0, off))
+            last_off = off
+            sc = _parse_rgb_color(child.get("stop-color") or "#000000") or (0, 0, 0, 1.0)
+            sop_raw = child.get("stop-opacity")
+            sop = _parse_alpha_token(sop_raw) if sop_raw is not None else 1.0
+            stops.append((off, (float(sc[0]), float(sc[1]), float(sc[2]), sc[3] * sop)))
+        if not stops:
+            ref = (gnode.get("href") or gnode.get("{http://www.w3.org/1999/xlink}href") or "").strip()
+            if ref.startswith("#"):
+                return _stops_for(ref[1:], visited)
+        return stops
+
+    index = {}
+    for gid, gnode in raw_nodes.items():
+        stops = _stops_for(gid)
+        if stops:
+            index[gid] = (gnode, stops)
+    return index
 
 
-def _effective_bg_luma(point, el_z, bg_rects):
-    px, py = point
-    for rz, rb, bg_luma in reversed(bg_rects):
-        if rz >= el_z:
+def _interp_gradient_stops(stops, t):
+    if t <= stops[0][0]:
+        return stops[0][1]
+    if t >= stops[-1][0]:
+        return stops[-1][1]
+    for i in range(len(stops) - 1):
+        t0, c0 = stops[i]
+        t1, c1 = stops[i + 1]
+        if t0 <= t <= t1:
+            if t1 - t0 <= 1e-9:
+                return c1
+            u = (t - t0) / (t1 - t0)
+            return (
+                c0[0] + (c1[0] - c0[0]) * u,
+                c0[1] + (c1[1] - c0[1]) * u,
+                c0[2] + (c1[2] - c0[2]) * u,
+                c0[3] + (c1[3] - c0[3]) * u,
+            )
+    return stops[-1][1]
+
+
+def _sample_gradient_rgba_list(grad_entry, sbox, tbox, frame, shape_alpha=1.0):
+    gnode, stops = grad_entry
+    tag = _local_tag(gnode)
+    units = (gnode.get("gradientUnits") or "objectBoundingBox").strip()
+    has_tf = bool((gnode.get("gradientTransform") or "").strip())
+    bx, by, bw, bh = sbox
+    tx, ty, tw, th = tbox
+    corners = [(tx, ty), (tx + tw, ty), (tx, ty + th), (tx + tw, ty + th), (tx + tw / 2.0, ty + th / 2.0)]
+    ts = None
+
+    if not has_tf and tag == "linearGradient":
+        if units == "userSpaceOnUse":
+            gx1 = _parse_coord_or_pct(gnode.get("x1"), 0.0, frame.width)
+            gy1 = _parse_coord_or_pct(gnode.get("y1"), 0.0, frame.height)
+            gx2 = _parse_coord_or_pct(gnode.get("x2"), float(frame.width), frame.width)
+            gy2 = _parse_coord_or_pct(gnode.get("y2"), 0.0, frame.height)
+        else:
+            gx1 = bx + _parse_coord_or_pct(gnode.get("x1"), 0.0, 1.0) * bw
+            gy1 = by + _parse_coord_or_pct(gnode.get("y1"), 0.0, 1.0) * bh
+            gx2 = bx + _parse_coord_or_pct(gnode.get("x2"), 1.0, 1.0) * bw
+            gy2 = by + _parse_coord_or_pct(gnode.get("y2"), 0.0, 1.0) * bh
+        dx, dy = gx2 - gx1, gy2 - gy1
+        len_sq = dx * dx + dy * dy
+        if len_sq > 1e-6:
+            proj = [max(0.0, min(1.0, ((px - gx1) * dx + (py - gy1) * dy) / len_sq)) for px, py in corners]
+            t_min, t_max = min(proj), max(proj)
+            ts = sorted({t_min, t_max, *(off for off, _ in stops if t_min <= off <= t_max)})
+    elif not has_tf and tag == "radialGradient":
+        if units == "userSpaceOnUse":
+            cx = _parse_coord_or_pct(gnode.get("cx"), frame.width * 0.5, frame.width)
+            cy = _parse_coord_or_pct(gnode.get("cy"), frame.height * 0.5, frame.height)
+            rx = ry = max(1e-3, _parse_coord_or_pct(gnode.get("r"), min(frame.width, frame.height) * 0.5, min(frame.width, frame.height)))
+        else:
+            cx = bx + _parse_coord_or_pct(gnode.get("cx"), 0.5, 1.0) * bw
+            cy = by + _parse_coord_or_pct(gnode.get("cy"), 0.5, 1.0) * bh
+            r_norm = max(1e-3, _parse_coord_or_pct(gnode.get("r"), 0.5, 1.0))
+            rx, ry = max(1e-3, r_norm * bw), max(1e-3, r_norm * bh)
+        dists = [max(0.0, min(1.0, math.hypot((px - cx) / rx, (py - cy) / ry))) for px, py in corners]
+        t_min = 0.0 if (tx <= cx <= tx + tw and ty <= cy <= ty + th) else min(dists)
+        t_max = max(dists)
+        ts = sorted({t_min, t_max, *(off for off, _ in stops if t_min <= off <= t_max)})
+
+    if not ts:
+        ts = sorted({off for off, _ in stops})
+    out = []
+    for t in ts:
+        r, g, b, a = _interp_gradient_stops(stops, t)
+        out.append((r, g, b, a * shape_alpha))
+    return out
+
+
+def _polygon_points(raw_points, dx, dy, sx, sy):
+    nums = [float(v) for v in re.findall(r"[-+]?(?:\d*\.)?\d+(?:[eE][-+]?\d+)?", str(raw_points or ""))]
+    return [(dx + nums[i] * sx, dy + nums[i + 1] * sy) for i in range(0, len(nums) - 1, 2)]
+
+
+def _point_in_polygon(px, py, pts):
+    inside = False
+    n = len(pts)
+    for i in range(n):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % n]
+        if ((y1 > py) != (y2 > py)) and (px < (x2 - x1) * (py - y1) / ((y2 - y1) or 1e-12) + x1):
+            inside = not inside
+    return inside
+
+
+def _path_bbox(raw_d, dx, dy, sx, sy):
+    tokens = _PATH_TOKEN_RE.findall(str(raw_d or ""))
+    if not tokens:
+        return None
+    xs, ys = [], []
+    cx = cy = start_x = start_y = 0.0
+    cmd = None
+    idx = 0
+    arg_counts = {"M": 2, "L": 2, "H": 1, "V": 1, "C": 6, "S": 4, "Q": 4, "T": 2, "A": 7, "Z": 0}
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok.isalpha():
+            cmd = tok
+            idx += 1
+            if cmd in ("Z", "z"):
+                cx, cy = start_x, start_y
             continue
-        if (rb[0] - 2.0 <= px <= rb[0] + rb[2] + 2.0) and (rb[1] - 2.0 <= py <= rb[1] + rb[3] + 2.0):
-            return bg_luma
-    return 1.0
+        if cmd is None:
+            break
+        upper = cmd.upper()
+        need = arg_counts.get(upper, 0)
+        if need == 0 or idx + need > len(tokens):
+            break
+        try:
+            vals = [float(tokens[idx + k]) for k in range(need)]
+        except ValueError:
+            break
+        idx += need
+        rel = cmd.islower()
+        if upper == "M":
+            cx = (cx + vals[0]) if rel else vals[0]
+            cy = (cy + vals[1]) if rel else vals[1]
+            start_x, start_y = cx, cy
+            xs.append(dx + cx * sx)
+            ys.append(dy + cy * sy)
+            cmd = "l" if rel else "L"
+        elif upper == "L":
+            cx = (cx + vals[0]) if rel else vals[0]
+            cy = (cy + vals[1]) if rel else vals[1]
+            xs.append(dx + cx * sx)
+            ys.append(dy + cy * sy)
+        elif upper == "H":
+            cx = (cx + vals[0]) if rel else vals[0]
+            xs.append(dx + cx * sx)
+            ys.append(dy + cy * sy)
+        elif upper == "V":
+            cy = (cy + vals[0]) if rel else vals[0]
+            xs.append(dx + cx * sx)
+            ys.append(dy + cy * sy)
+        elif upper in ("C", "S", "Q", "T"):
+            for k in range(0, need, 2):
+                px = (cx + vals[k]) if rel else vals[k]
+                py = (cy + vals[k + 1]) if rel else vals[k + 1]
+                xs.append(dx + px * sx)
+                ys.append(dy + py * sy)
+            cx = (cx + vals[-2]) if rel else vals[-2]
+            cy = (cy + vals[-1]) if rel else vals[-1]
+        elif upper == "A":
+            cx = (cx + vals[5]) if rel else vals[5]
+            cy = (cy + vals[6]) if rel else vals[6]
+            xs.append(dx + cx * sx)
+            ys.append(dy + cy * sy)
+    if not xs or not ys:
+        return None
+    min_x, max_x = min(xs), max(xs)
+    min_y, max_y = min(ys), max(ys)
+    return (min_x, min_y, max_x - min_x, max_y - min_y)
+
+
+def _url_ref_id(raw_value):
+    match = re.search(r"url\(\s*#([^)\s'\"]+)\s*\)", str(raw_value or ""))
+    return match.group(1) if match else None
 
 
 def _is_pingfang_or_cjk_font(font_family):
@@ -439,7 +798,7 @@ def _image_dimensions(data):
     return (w, h) if (w and h) else None
 
 
-def _check_structure_and_css(root, content, frame, emit):
+def _check_structure_and_css(root, content, frame, emit, tokens_css=None):
     uncommented = XML_COMMENT_RE.sub("", content)
     if root.get("width") != str(frame.width) or root.get("height") != str(frame.height):
         emit("error", "INVALID_CANVAS_SIZE", f'SVG root must use width="{frame.width}" and height="{frame.height}"', target="svg_root")
@@ -467,9 +826,10 @@ def _check_structure_and_css(root, content, frame, emit):
             emit("error", "PROHIBITED_TRANSFORM", f"SVG uses transform with {tf} — only translate/scale allowed", target="svg_structure")
             break
 
-    # Expand <style>, :root vars, and style="" via shared svg_style_inline BEFORE stripping <style>.
+    # Expand <style>, :root vars (plus external template pack tokens.css when present), and style="" BEFORE stripping <style>.
     undefined_refs = []
-    inline_svg_styles_and_vars(root, raw_svg_text=content, undefined_refs=undefined_refs)
+    style_source = f"<style>{tokens_css}</style>\n{content}" if tokens_css else content
+    inline_svg_styles_and_vars(root, raw_svg_text=style_source, undefined_refs=undefined_refs)
 
     reported_undef = set()
     for node, attr_k, token, fallback in undefined_refs:
@@ -626,17 +986,75 @@ def _check_text_attributes(text_nodes, parent_map, page_mode, emit):
 
 def _is_decorative_watermark(t_node, parent_map):
     _, _, sx, sy = _get_accumulated_transform(t_node, parent_map)
-    t_fs = _parse_float(_attr_value(t_node, parent_map, "font-size"), 20.0) * min(sx, sy)
+    t_fs = _parse_float(_attr_value(t_node, parent_map, "font-size"), 20.0) * min(abs(sx), abs(sy))
     if t_fs < 88.0:
         return False
-    t_op = _parse_float(_attr_value(t_node, parent_map, "opacity"), 1.0)
-    if t_op <= 0.75:
+    raw_fill = _attr_value(t_node, parent_map, "fill")
+    rgba = _parse_rgb_color(raw_fill)
+    eff_op = _effective_fill_alpha(t_node, parent_map, rgba[3] if rgba else 1.0)
+    if eff_op <= 0.75:
         return True
-    t_fill = str(_attr_value(t_node, parent_map, "fill") or "").strip().upper()
-    if re.fullmatch(r"#[0-9A-F]{6}", t_fill):
-        r, g, b = int(t_fill[1:3], 16), int(t_fill[3:5], 16), int(t_fill[5:7], 16)
-        if min(r, g, b) >= 216:
+    if rgba is not None and min(rgba[0], rgba[1], rgba[2]) >= 216:
+        return True
+    return False
+
+
+def _has_explicit_decorative_marker(t_node, parent_map):
+    role = (_attr_value(t_node, parent_map, "data-role") or "").strip().lower()
+    if role in _DECORATIVE_ROLES:
+        return True
+    nid = str(t_node.get("id") or "").strip().lower()
+    wid = str(t_node.get("data-workbench-id") or "").strip().lower()
+    is_primary = (role in _PRIMARY_COPY_IDS) or (nid in _PRIMARY_COPY_IDS) or (wid in _PRIMARY_COPY_IDS)
+    cur = t_node
+    while cur is not None:
+        if str(cur.get("data-decorative") or "").strip().lower() == "true":
             return True
+        if str(cur.get("data-watermark") or "").strip().lower() == "true":
+            return True
+        if not is_primary and str(cur.get("aria-hidden") or "").strip().lower() == "true":
+            return True
+        classes = set(str(cur.get("class") or "").lower().split())
+        if classes & _DECORATIVE_CLASSES:
+            return True
+        cur = parent_map.get(cur)
+    return False
+
+
+def _is_contrast_exempt_run(t_node, tbox, tz, eff_fs, eff_opacity, full_txt, text_boxes, dom_order, parent_map, frame, margin):
+    if _has_explicit_decorative_marker(t_node, parent_map):
+        return True
+
+    role = (_attr_value(t_node, parent_map, "data-role") or "").strip().lower()
+    nid = str(t_node.get("id") or "").strip().lower()
+    wid = str(t_node.get("data-workbench-id") or "").strip().lower()
+    is_primary = (role in _PRIMARY_COPY_IDS) or (nid in _PRIMARY_COPY_IDS) or (wid in _PRIMARY_COPY_IDS)
+
+    _, dy, _, sy = _get_accumulated_transform(t_node, parent_map)
+    anchor_y = dy + _parse_float(t_node.get("y")) * sy
+    if not is_primary and anchor_y >= frame.height * 0.92 and eff_fs <= 16.0:
+        if (
+            CANONICAL_WATERMARK in full_txt
+            or "https://demyth.info" in full_txt
+            or _FOOTER_WATERMARK_RE.search(full_txt)
+            or (anchor_y >= frame.height - margin and eff_fs <= 15.0)
+        ):
+            return True
+
+    overlapped_by_foreground_text = any(
+        dom_order.get(other_node, 0) > tz and _intersects(tbox, other_box)
+        for _, other_node, other_box, _ in text_boxes
+        if other_node is not t_node
+    )
+    if not is_primary and _is_decorative_watermark(t_node, parent_map) and overlapped_by_foreground_text:
+        return True
+
+    if 0.0 < eff_opacity < LOW_OPACITY_BACKDROP_CUTOFF and not is_primary:
+        if overlapped_by_foreground_text or eff_fs >= 60.0:
+            return True
+        if eff_fs >= 24.0 and anchor_y >= frame.height * 0.22:
+            return True
+
     return False
 
 
@@ -801,98 +1219,190 @@ def _check_geometry_and_contrast(root, text_nodes, visible_rects, visible_lines,
                 detail={"container": smallest_id, "container_box": _box_to_dict(smallest_box), "text_box": _box_to_dict(tbox)},
             )
 
-    # Low-contrast bright yellow on bright background (bg luma > 0.78)
-    bg_rects = []
-    for r_node in visible_rects:
-        rbox = _rect_box(r_node, parent_map)
-        if rbox[2] < 12.0 or rbox[3] < 12.0:
-            continue
-        op_v = _parse_float(_attr_value(r_node, parent_map, "opacity"), 1.0)
-        fop_v = _parse_float(_attr_value(r_node, parent_map, "fill-opacity"), 1.0)
-        if op_v * fop_v < 0.5:
-            continue
-        raw_fill = _attr_value(r_node, parent_map, "fill")
-        rgba = _parse_rgb_color(raw_fill)
-        if rgba is not None:
-            if rgba[3] * op_v * fop_v >= 0.5:
-                bg_rects.append((dom_order.get(r_node, 0), rbox, _srgb_luma(rgba)))
-        elif raw_fill and "url(" in str(raw_fill).lower():
-            gluma = _gradient_luma(root, raw_fill)
-            if gluma is not None:
-                bg_rects.append((dom_order.get(r_node, 0), rbox, gluma))
+    # Linearized WCAG 2.1 text readability contrast gate across all hues
+    gradients = _build_gradient_index(root)
+    canvas_backdrop = (255.0, 255.0, 255.0)
+    root_bg = _parse_rgb_color(root.get("background-color") or root.get("background"))
+    if root_bg is not None and root_bg[3] > 0:
+        canvas_backdrop = _blend_rgb(root_bg, canvas_backdrop, root_bg[3])
 
-    for tid_a, t_node, tbox, txt_a in text_boxes:
-        if _parse_float(_attr_value(t_node, parent_map, "opacity"), 1.0) <= 0.1:
-            continue
-        tz = dom_order.get(t_node, 0)
-        bg_luma = _effective_bg_luma((tbox[0] + tbox[2] / 2.0, tbox[1] + tbox[3] / 2.0), tz, bg_rects)
-        if bg_luma <= 0.78:
-            continue
-        fills = [_attr_value(t_node, parent_map, "fill")]
-        fills.extend(c.get("fill") for c in t_node if _local_tag(c) == "tspan" and c.get("fill"))
-        for raw_f in fills:
-            rgba = _parse_rgb_color(raw_f)
-            if _is_high_luma_yellow(rgba):
-                emit(
-                    "warning",
-                    "LOW_CONTRAST_YELLOW_ON_LIGHT",
-                    f"Low-contrast yellow text on bright background (bg luma {bg_luma:.2f}): '{txt_a}'",
-                    target=tid_a,
-                    detail={"fg_color": raw_f, "fg_luma": round(_srgb_luma(rgba), 3), "bg_luma": round(bg_luma, 3)},
-                )
-                break
-
-    for r_idx, r_node in enumerate(visible_rects, 1):
-        rx, ry, rw, rh = _rect_box(r_node, parent_map)
-        rz = dom_order.get(r_node, 0)
-        raw_fill = _attr_value(r_node, parent_map, "fill")
-        rgba = _parse_rgb_color(raw_fill)
-        is_thin = (0.5 <= rh <= 6.0 and rw >= 12.0) or (0.5 <= rw <= 6.0 and rh >= 12.0)
-        has_text_inside = any(
-            rx <= tb[0] + tb[2] / 2.0 <= rx + rw and ry <= tb[1] + tb[3] / 2.0 <= ry + rh
-            for _, _, tb, _ in text_boxes
-        )
-        is_bar = (not is_thin) and min(rw, rh) <= 64.0 and max(rw, rh) >= 12.0 and not has_text_inside
-        if (is_thin or is_bar) and _is_high_luma_yellow(rgba):
-            bg_luma = _effective_bg_luma((rx + rw / 2.0, ry + rh / 2.0), rz, bg_rects)
-            if bg_luma > 0.78:
-                emit(
-                    "warning",
-                    "LOW_CONTRAST_YELLOW_ON_LIGHT",
-                    f"Low-contrast yellow bar/rect (rect_{r_idx}) on bright background (bg luma {bg_luma:.2f})",
-                    target=f"rect_{r_idx}",
-                    detail={"fg_color": raw_fill, "fg_luma": round(_srgb_luma(rgba), 3), "bg_luma": round(bg_luma, 3)},
-                )
-                continue
-        raw_stroke = _attr_value(r_node, parent_map, "stroke")
-        sw = _parse_float(_attr_value(r_node, parent_map, "stroke-width"), 1.0)
-        s_rgba = _parse_rgb_color(raw_stroke)
-        if sw <= 6.0 and _is_high_luma_yellow(s_rgba):
-            bg_luma = _effective_bg_luma((rx + rw / 2.0, ry + rh / 2.0), rz, bg_rects)
-            if bg_luma > 0.78:
-                emit("warning", "LOW_CONTRAST_YELLOW_ON_LIGHT", f"Low-contrast yellow border on rect_{r_idx}", target=f"rect_{r_idx}")
-
-    counters = {}
+    bg_layers = []
     for node in root.iter():
         tag = _local_tag(node)
-        if tag not in ("line", "path", "polyline", "polygon", "circle", "ellipse") or _is_hidden_node(node, parent_map):
+        if tag not in ("rect", "circle", "ellipse", "polygon", "path") or _is_hidden_node(node, parent_map):
             continue
-        counters[tag] = counters.get(tag, 0) + 1
-        raw_stroke = _attr_value(node, parent_map, "stroke")
-        s_rgba = _parse_rgb_color(raw_stroke)
-        if not _is_high_luma_yellow(s_rgba):
+        raw_fill = _attr_value(node, parent_map, "fill")
+        if tag in ("path", "polygon") and raw_fill is None:
             continue
-        _, _, sx, sy = _get_accumulated_transform(node, parent_map)
-        sw = _parse_float(_attr_value(node, parent_map, "stroke-width"), 1.0) * min(sx, sy)
-        if sw > 6.0:
+        eff_fill = raw_fill if raw_fill is not None else "#000000"
+        low_fill = str(eff_fill).strip().lower()
+        if not low_fill or low_fill in ("none", "transparent"):
             continue
-        bg_luma = _effective_bg_luma(_shape_sample_point(node, parent_map), dom_order.get(node, 0), bg_rects)
-        if bg_luma > 0.78:
+
+        shape_base_alpha = _effective_fill_alpha(node, parent_map, 1.0)
+        if shape_base_alpha <= 1e-4:
+            continue
+
+        sbox = None
+        geom = None
+        if tag == "rect":
+            sbox = _rect_box(node, parent_map)
+            geom = ("rect", sbox)
+        elif tag in ("circle", "ellipse"):
+            sbox = _circle_or_ellipse_box(node, parent_map)
+            geom = ("ellipse", (sbox[0] + sbox[2] / 2.0, sbox[1] + sbox[3] / 2.0, sbox[2] / 2.0, sbox[3] / 2.0))
+        elif tag == "polygon":
+            dx, dy, sx, sy = _get_accumulated_transform(node, parent_map)
+            pts = _polygon_points(node.get("points"), dx, dy, sx, sy)
+            if len(pts) >= 3:
+                xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+                sbox = (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+                geom = ("polygon", pts, sbox)
+        elif tag == "path":
+            dx, dy, sx, sy = _get_accumulated_transform(node, parent_map)
+            sbox = _path_bbox(node.get("d"), dx, dy, sx, sy)
+            if sbox is not None:
+                geom = ("rect", sbox)
+
+        if sbox is None or geom is None or sbox[2] < 12.0 or sbox[3] < 12.0:
+            continue
+
+        rgba = _parse_rgb_color(eff_fill)
+        if rgba is not None:
+            eff_a = shape_base_alpha * rgba[3]
+            if eff_a > 1e-4:
+                bg_layers.append((dom_order.get(node, 0), sbox, geom, ("solid", (float(rgba[0]), float(rgba[1]), float(rgba[2]), eff_a))))
+        else:
+            gid = _url_ref_id(eff_fill)
+            if gid and gid in gradients:
+                bg_layers.append((dom_order.get(node, 0), sbox, geom, ("gradient", gradients[gid], shape_base_alpha)))
+
+    def _layer_covers_point(geom, px, py):
+        kind = geom[0]
+        if kind == "rect":
+            rb = geom[1]
+            return (rb[0] - 2.0 <= px <= rb[0] + rb[2] + 2.0) and (rb[1] - 2.0 <= py <= rb[1] + rb[3] + 2.0)
+        if kind == "ellipse":
+            cx, cy, rx, ry = geom[1]
+            return ((px - cx) / (rx + 2.0)) ** 2 + ((py - cy) / (ry + 2.0)) ** 2 <= 1.0
+        if kind == "polygon":
+            pts, pb = geom[1], geom[2]
+            if not ((pb[0] - 2.0 <= px <= pb[0] + pb[2] + 2.0) and (pb[1] - 2.0 <= py <= pb[1] + pb[3] + 2.0)):
+                return False
+            return _point_in_polygon(px, py, pts)
+        return False
+
+    def _effective_bg_candidates(point, tbox, el_z):
+        px, py = point
+        candidates = [canvas_backdrop]
+        for lz, sbox, geom, paint in bg_layers:
+            if lz >= el_z:
+                break
+            if not _layer_covers_point(geom, px, py):
+                continue
+            if paint[0] == "solid":
+                r, g, b, a = paint[1]
+                if a >= 1.0 - 1e-6:
+                    candidates = [(r, g, b)]
+                else:
+                    candidates = [_blend_rgb((r, g, b), bg, a) for bg in candidates]
+            else:
+                rgba_stops = _sample_gradient_rgba_list(paint[1], sbox, tbox, frame, shape_alpha=paint[2])
+                next_cands = []
+                for r, g, b, a in rgba_stops:
+                    if a >= 1.0 - 1e-6:
+                        next_cands.append((r, g, b))
+                    else:
+                        next_cands.extend(_blend_rgb((r, g, b), bg, a) for bg in candidates)
+                if len(next_cands) > 8:
+                    next_cands.sort(key=_relative_luminance)
+                    next_cands = [next_cands[0], next_cands[len(next_cands) // 2], next_cands[-1]]
+                candidates = next_cands or candidates
+        return candidates
+
+    for tid_a, t_node, tbox, txt_a in text_boxes:
+        if _has_explicit_decorative_marker(t_node, parent_map):
+            continue
+        full_txt = TEXT_RE.sub(" ", "".join(t_node.itertext()).strip())
+        tz = dom_order.get(t_node, 0)
+        bg_candidates = _effective_bg_candidates((tbox[0] + tbox[2] / 2.0, tbox[1] + tbox[3] / 2.0), tbox, tz)
+
+        _, _, sx, sy = _get_accumulated_transform(t_node, parent_map)
+        scale_f = min(abs(sx), abs(sy))
+        runs = []
+        has_direct_text = bool((t_node.text or "").strip()) or any(bool((c.tail or "").strip()) for c in t_node)
+        tspans = [c for c in t_node.iter() if _local_tag(c) == "tspan" and not _is_hidden_node(c, parent_map) and (c.text or "").strip()]
+        if has_direct_text or not tspans:
+            runs.append(t_node)
+        runs.extend(tspans)
+
+        worst_fail = None
+        for run_node in runs:
+            raw_f = _attr_value(run_node, parent_map, "fill")
+            fg_samples = []
+            rgba = _parse_rgb_color(raw_f)
+            if rgba is not None:
+                eff_a = _effective_fill_alpha(run_node, parent_map, rgba[3])
+                if eff_a <= 1e-4:
+                    continue
+                fg_samples.append((float(rgba[0]), float(rgba[1]), float(rgba[2]), eff_a))
+            else:
+                gid = _url_ref_id(raw_f)
+                if gid and gid in gradients:
+                    base_a = _effective_fill_alpha(run_node, parent_map, 1.0)
+                    if base_a <= 1e-4:
+                        continue
+                    fg_samples.extend(_sample_gradient_rgba_list(gradients[gid], tbox, tbox, frame, shape_alpha=base_a))
+            if not fg_samples:
+                continue
+
+            eff_fs = _parse_float(_attr_value(run_node, parent_map, "font-size"), 16.0) * scale_f
+            eff_fw = (_attr_value(run_node, parent_map, "font-weight") or "normal").strip()
+            is_large = _is_wcag_large_text(eff_fs, eff_fw)
+            required_ratio = 3.0 if is_large else 4.5
+
+            for fg_r, fg_g, fg_b, fg_a in fg_samples:
+                if _is_contrast_exempt_run(
+                    t_node, tbox, tz, eff_fs, fg_a, full_txt, text_boxes, dom_order, parent_map, frame, margin
+                ):
+                    continue
+                for bg_rgb in bg_candidates:
+                    bg_lum = _relative_luminance(bg_rgb)
+                    comp_fg = _blend_rgb((fg_r, fg_g, fg_b), bg_rgb, fg_a)
+                    fg_lum = _relative_luminance(comp_fg)
+                    ratio = _wcag_contrast_ratio(fg_lum, bg_lum)
+                    if ratio < required_ratio:
+                        if worst_fail is None or ratio < worst_fail["ratio"]:
+                            worst_fail = {
+                                "raw_f": raw_f,
+                                "ratio": ratio,
+                                "required_ratio": required_ratio,
+                                "is_large": is_large,
+                                "eff_fs": eff_fs,
+                                "eff_fw": eff_fw,
+                                "eff_opacity": fg_a,
+                                "fg_lum": fg_lum,
+                                "bg_lum": bg_lum,
+                            }
+
+        if worst_fail is not None:
             emit(
-                "warning",
-                "LOW_CONTRAST_YELLOW_ON_LIGHT",
-                f"Low-contrast yellow stroke ({tag}_{counters[tag]}) on bright background (bg luma {bg_luma:.2f})",
-                target=f"{tag}_{counters[tag]}",
+                "error",
+                "LOW_CONTRAST_TEXT",
+                f"Low text contrast {worst_fail['ratio']:.2f}:1 (< {worst_fail['required_ratio']:.1f}:1 WCAG threshold): '{txt_a}'",
+                target=tid_a,
+                detail={
+                    "fg_color": worst_fail["raw_f"],
+                    "contrast_ratio": round(worst_fail["ratio"], 2),
+                    "required_ratio": worst_fail["required_ratio"],
+                    "is_large_text": worst_fail["is_large"],
+                    "effective_font_size": round(worst_fail["eff_fs"], 1),
+                    "font_weight": worst_fail["eff_fw"],
+                    "effective_opacity": round(worst_fail["eff_opacity"], 3),
+                    "fg_luminance": round(worst_fail["fg_lum"], 4),
+                    "bg_luminance": round(worst_fail["bg_lum"], 4),
+                },
+                hint="Increase text/background contrast to >= 4.5:1 for body copy or >= 3.0:1 for large display text (>=24px or >=19px bold).",
             )
 
 
@@ -925,11 +1435,15 @@ def _check_bounds(root, visible_rects, image_nodes, text_nodes, parent_map, fram
             emit("error", "TEXT_OUT_OF_BOUNDS", f"<text> extends beyond canvas {frame.width}x{frame.height}: '{snippet}'", target=f"text_{idx}", detail=_box_to_dict(tbox))
 
 
-def validate_file(path, page_mode=DEFAULT_MODE, margin=MARGIN, quick_mode=False, frame=None):
+def validate_file(path, page_mode=DEFAULT_MODE, margin=MARGIN, quick_mode=False, frame=None, tokens_css=None):
     """Validate a single SVG file against planners-board layout gate and export rules."""
     svg_path = Path(path)
     frame = frame or project_frame(project_root_of(svg_path))
     content = svg_path.read_text(encoding="utf-8-sig")
+    if tokens_css is None and svg_path.parent.name == "layouts":
+        sibling_tokens = svg_path.parent.parent / "tokens.css"
+        if sibling_tokens.is_file():
+            tokens_css = sibling_tokens.read_text(encoding="utf-8")
     root = ET.fromstring(content)
 
     issues = []
@@ -937,7 +1451,7 @@ def validate_file(path, page_mode=DEFAULT_MODE, margin=MARGIN, quick_mode=False,
     def emit(severity, code, message, target=None, detail=None, hint=None):
         issues.append(_issue(severity, code, message, target=target, detail=detail, hint=hint))
 
-    _check_structure_and_css(root, content, frame, emit)
+    _check_structure_and_css(root, content, frame, emit, tokens_css=tokens_css)
     parent_map = _build_parent_map(root)
 
     image_nodes = _check_images(root, svg_path, parent_map, emit)
@@ -1230,11 +1744,13 @@ def main(argv=None):
     parser.add_argument("--page-mode", default=DEFAULT_MODE, choices=sorted(MODE_FLOOR))
     parser.add_argument("--width", type=int)
     parser.add_argument("--height", type=int)
+    parser.add_argument("--tokens", help="Optional Surface Grammar tokens.css file")
     args = parser.parse_args(argv)
     if (args.width is None) != (args.height is None):
         parser.error("--width and --height must be supplied together")
     frame = Canvas(args.width, args.height) if args.width is not None else None
-    reports = [validate_file(f, page_mode=args.page_mode, frame=frame) for f in args.files]
+    tokens_css = Path(args.tokens).read_text(encoding="utf-8") if args.tokens else None
+    reports = [validate_file(f, page_mode=args.page_mode, frame=frame, tokens_css=tokens_css) for f in args.files]
     total_errors = sum(r["summary"]["errors"] for r in reports)
     print(json.dumps({"ok": total_errors == 0, "reports": reports}, ensure_ascii=False, indent=2))
     return 1 if total_errors else 0

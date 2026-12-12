@@ -11,7 +11,7 @@
   --surface-muted: #222633;
   --ink: #F2F4F8;
   --ink-2: #B8C0D0;
-  --ink-3: #838C9E;
+  --ink-3: #868FA2;
   --line: #475066;
   --line-soft: #2B3140;
   --accent: #E2F827;
@@ -24,5 +24,5 @@
   --size-h1: 42px;
   --size-h2: 24px;
   --size-body: 16px;
-  --size-caption: 13px;
+  --size-caption: 14px;
 }

@@ -149,27 +149,154 @@ class CheckSvgGateTests(unittest.TestCase):
             self.assertEqual(cuts, [], cuts)
             self.assertEqual(rep["status"], "pass")
 
-    def test_low_contrast_yellow_on_light_catches_text_bar_and_stroke_only_on_bright_bg(self):
+    def test_linearized_wcag_contrast_blocks_all_low_contrast_hues_and_grades_large_text(self):
         from check_svg import validate_file
 
         with tempfile.TemporaryDirectory() as raw:
-            svg = Path(raw) / "yellow.svg"
+            svg = Path(raw) / "contrast_slice1.svg"
             svg.write_text(
                 '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
                 '  <style>:root { --neon: #FDE047; --bg: #F8FAFC; }</style>\n'
                 '  <rect x="0" y="0" width="1920" height="1080" fill="var(--bg)"/>\n'
-                '  <text x="100" y="140" font-size="28" font-family="PingFang SC" fill="var(--neon)">Bright Yellow Text</text>\n'
-                '  <rect x="100" y="200" width="320" height="28" fill="#FEF08A"/>\n'
-                '  <line x1="100" y1="280" x2="420" y2="280" stroke="#FACC15" stroke-width="2"/>\n'
-                '  <rect x="100" y="340" width="240" height="48" rx="8" fill="#111827"/>\n'
-                '  <text x="220" y="370" text-anchor="middle" font-size="18" font-family="PingFang SC" fill="#FDE047">Dark Card OK</text>\n'
+                # 1) Low-contrast across diverse hues on light background -> all must fail LOW_CONTRAST_TEXT
+                '  <text id="bad_yellow" x="100" y="100" font-size="28" font-family="PingFang SC" fill="var(--neon)">Bright Yellow Text</text>\n'
+                '  <text id="bad_gray" x="100" y="150" font-size="18" font-family="PingFang SC" fill="#CBD5E1">Light Gray Body</text>\n'
+                '  <text id="bad_cyan" x="100" y="200" font-size="18" font-family="PingFang SC" fill="#67E8F9">Pale Cyan Body</text>\n'
+                '  <text id="bad_pink" x="100" y="250" font-size="18" font-family="PingFang SC" fill="#F9A8D4">Pale Pink Body</text>\n'
+                # 2) Dark gray on dark card -> must fail LOW_CONTRAST_TEXT; bright yellow on dark card -> must pass
+                '  <rect x="100" y="280" width="520" height="120" rx="8" fill="#111827"/>\n'
+                '  <text id="bad_dark_on_dark" x="130" y="325" font-size="18" font-family="PingFang SC" fill="#374151">Dark Gray on Dark</text>\n'
+                '  <text id="ok_yellow_on_dark" x="130" y="375" font-size="18" font-family="PingFang SC" fill="#FDE047">Dark Card OK</text>\n'
+                # 3) Exact IEC 61966-2-1 gamma 2.4 boundary on pure #FFFFFF card:
+                #    #777777 on #FFFFFF is 4.48:1 (<4.5 fail); #767676 on #FFFFFF is 4.54:1 (>=4.5 pass)
+                #    #959595 on #FFFFFF is 2.99:1 (<3.0 fail even large); #949494 on #FFFFFF is 3.03:1 (>=3.0 pass only when large)
+                '  <rect x="100" y="430" width="900" height="460" fill="#FFFFFF"/>\n'
+                '  <text id="bad_gamma_body" x="130" y="480" font-size="18" font-family="PingFang SC" fill="#777777">Gamma 4.48 Body Fail</text>\n'
+                '  <text id="ok_gamma_body" x="130" y="520" font-size="18" font-family="PingFang SC" fill="#767676">Gamma 4.54 Body Pass</text>\n'
+                '  <text id="ok_large_24" x="130" y="570" font-size="24" font-family="PingFang SC" fill="#949494">Large 24px 3.03 Pass</text>\n'
+                '  <text id="ok_bold_19" x="130" y="620" font-size="19" font-weight="700" font-family="PingFang SC" fill="#949494">Bold 19px 3.03 Pass</text>\n'
+                '  <text id="bad_semibold_19" x="130" y="670" font-size="19" font-weight="600" font-family="PingFang SC" fill="#949494">Semibold 19px Needs 4.5</text>\n'
+                '  <text id="bad_large_28" x="130" y="720" font-size="28" font-weight="700" font-family="PingFang SC" fill="#959595">Large 28px 2.99 Fail</text>\n'
+                # 4) Non-text decorative rect and hairline stroke are exempted
+                '  <rect x="1100" y="200" width="320" height="28" fill="#FEF08A"/>\n'
+                '  <line x1="1100" y1="280" x2="1420" y2="280" stroke="#FACC15" stroke-width="2"/>\n'
                 '</svg>\n',
                 encoding="utf-8",
             )
             rep = validate_file(svg)
-            yellows = [i for i in rep["issues"] if i["code"] == "LOW_CONTRAST_YELLOW_ON_LIGHT"]
-            self.assertEqual(len(yellows), 3, yellows)
-            self.assertNotIn("text_2", {i.get("target") for i in yellows})
+            self.assertEqual(rep["status"], "fail", rep["issues"])
+            contrast_issues = [i for i in rep["issues"] if i["code"] == "LOW_CONTRAST_TEXT"]
+            self.assertTrue(all(i["severity"] == "error" for i in contrast_issues), contrast_issues)
+            flagged_targets = {i["target"] for i in contrast_issues}
+            # text_1..5 (bad_yellow, bad_gray, bad_cyan, bad_pink, bad_dark_on_dark),
+            # text_7 (bad_gamma_body), text_11 (bad_semibold_19), text_12 (bad_large_28)
+            self.assertEqual(
+                flagged_targets,
+                {"text_1", "text_2", "text_3", "text_4", "text_5", "text_7", "text_11", "text_12"},
+                contrast_issues,
+            )
+            self.assertEqual([i for i in rep["issues"] if i["code"] == "LOW_CONTRAST_YELLOW_ON_LIGHT"], [])
+
+    def test_alpha_compositing_gradient_worst_case_non_rect_shapes_and_pack_tokens_css(self):
+        from check_svg import validate_file
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            svg = root / "compositing.svg"
+            svg.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <defs>\n'
+                '    <linearGradient id="splitGrad" x1="0%" y1="0%" x2="100%" y2="0%">\n'
+                '      <stop offset="0%" stop-color="#0C0D11"/>\n'
+                '      <stop offset="25%" stop-color="#1E293B"/>\n'
+                '      <stop offset="100%" stop-color="#F8FAFC"/>\n'
+                '    </linearGradient>\n'
+                '  </defs>\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                # text_1: cumulative ancestor + text opacity = 0.6 * 0.75 = 0.45 (>= 0.35), #111827 on #FFFFFF -> ~3.05:1 (< 4.5 fail!)
+                '  <g opacity="0.6">\n'
+                '    <text id="alpha_fail" x="100" y="120" font-size="18" opacity="0.75" font-family="PingFang SC" fill="#111827">Nested Alpha Fail</text>\n'
+                '  </g>\n'
+                # text_2: semi-transparent dark overlay (0.55 black over white -> #737373), #808080 text -> ~1.17:1 (fail!)
+                '  <rect x="100" y="160" width="460" height="72" fill="#000000" fill-opacity="0.55"/>\n'
+                '  <text id="overlay_fail" x="130" y="204" font-size="18" font-family="PingFang SC" fill="#808080">Blended Overlay Fail</text>\n'
+                # text_3: white text inside dark <ellipse> hub on white canvas -> must detect ellipse bg and pass!
+                '  <ellipse cx="330" cy="320" rx="230" ry="56" fill="#141414"/>\n'
+                '  <text id="ellipse_ok" x="330" y="328" text-anchor="middle" font-size="22" font-weight="700" font-family="PingFang SC" fill="#FFFFFF">Ellipse Hub OK</text>\n'
+                # text_4 & text_5: gradient rect from dark left to bright right
+                # text_4 sits on dark left (x=130..290 of 100..1100 -> t=0.03..0.19) -> high contrast white text passes!
+                # text_5 sits on bright right (x=820..1040 -> t=0.72..0.94) -> white text over bright stop fails!
+                '  <rect x="100" y="420" width="1000" height="120" fill="url(#splitGrad)"/>\n'
+                '  <text id="grad_left_ok" x="130" y="490" font-size="22" font-weight="700" font-family="PingFang SC" fill="#FFFFFF">Dark End OK</text>\n'
+                '  <text id="grad_right_fail" x="820" y="490" font-size="22" font-weight="700" font-family="PingFang SC" fill="#FFFFFF">Light End Fail</text>\n'
+                # text_6: hsl() / named light color (silver) on white -> fails!
+                '  <text id="named_fail" x="100" y="620" font-size="18" font-family="PingFang SC" fill="silver">Silver Fail</text>\n'
+                '  <text id="hsl_fail" x="100" y="670" font-size="18" font-family="PingFang SC" fill="hsl(195, 80%, 78%)">HSL Cyan Fail</text>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rep = validate_file(svg)
+            contrast_targets = {i["target"] for i in rep["issues"] if i["code"] == "LOW_CONTRAST_TEXT"}
+            self.assertEqual(contrast_targets, {"text_1", "text_2", "text_5", "text_6", "text_7"}, rep["issues"])
+
+            # Template pack layout directory structure: pack/tokens.css + pack/layouts/sample.svg (no inline <style>)
+            pack = root / "sample-pack"
+            (pack / "layouts").mkdir(parents=True)
+            (pack / "tokens.css").write_text(
+                ':root {\n'
+                '  --bg: #F8FAFC;\n'
+                '  --ink: #0F172A;\n'
+                '  --bad-muted: #CBD5E1;\n'
+                '  --font-sans: "PingFang SC", sans-serif;\n'
+                '  --size-body: 16px;\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            layout_svg = pack / "layouts" / "sample.svg"
+            layout_svg.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="var(--bg)"/>\n'
+                '  <text x="100" y="140" font-family="var(--font-sans)" font-size="36" font-weight="700" fill="var(--ink)">Valid Theme Title</text>\n'
+                '  <text x="100" y="220" font-family="var(--font-sans)" font-size="var(--size-body)" fill="var(--bad-muted)">Unreadable Theme Token</text>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            pack_rep = validate_file(layout_svg)
+            self.assertEqual([i for i in pack_rep["issues"] if i["code"] == "UNDEFINED_CSS_VAR"], [], pack_rep["issues"])
+            pack_contrast = [i for i in pack_rep["issues"] if i["code"] == "LOW_CONTRAST_TEXT"]
+            self.assertEqual([i["target"] for i in pack_contrast], ["text_2"], pack_rep["issues"])
+
+    def test_decorative_watermarks_chrome_and_low_opacity_backdrops_exempted_without_excusing_titles_or_body(self):
+        from check_svg import validate_file
+
+        with tempfile.TemporaryDirectory() as raw:
+            svg = Path(raw) / "exemptions.svg"
+            svg.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                # text_1: broken faded main title (id="title" with opacity 0.20) -> MUST NOT be exempted!
+                '  <text id="title" x="96" y="130" font-size="44" font-weight="700" opacity="0.20" font-family="PingFang SC" fill="#111827">Faded Main Title Must Fail</text>\n'
+                # text_2: broken faded 16px body prose (rgba alpha 0.22, no decorative tag) -> MUST NOT be exempted!
+                '  <text id="faded_body" x="96" y="280" font-size="16" font-family="PingFang SC" fill="rgba(17, 24, 39, 0.22)">Unreadable Faded Body Copy</text>\n'
+                # text_3: intentional low-opacity (< 0.35) large decorative backdrop numeral -> EXEMPTED!
+                '  <text x="96" y="620" font-size="140" font-weight="800" opacity="0.12" font-family="Inter" fill="#111827">01</text>\n'
+                # text_4: intentional nested-group low-opacity (< 0.35) ambient backdrop word -> EXEMPTED!
+                '  <g opacity="0.4"><text x="720" y="540" font-size="56" opacity="0.6" font-family="Inter" fill="#334155">STRATEGY</text></g>\n'
+                # text_5: oversized pale watermark numeral sitting BEHIND foreground text -> EXEMPTED!
+                '  <text x="1200" y="520" font-size="120" font-weight="800" font-family="Inter" fill="#F1F5F9">02</text>\n'
+                '  <text x="1210" y="490" font-size="32" font-weight="700" font-family="PingFang SC" fill="#0F172A">前景核心主张</text>\n'
+                # text_7: data-role="chrome" light footer page counter -> EXEMPTED!
+                '  <text data-role="chrome" x="1824" y="1032" text-anchor="end" font-size="14" font-family="Inter" fill="#9CA3AF">01 / 08</text>\n'
+                # text_8: untagged light footer attribution watermark in bottom margin -> EXEMPTED!
+                '  <text x="96" y="1036" font-size="13" font-family="PingFang SC" fill="#9CA3AF">阿祖不看 TVC · demyth.info</text>\n'
+                # text_9: explicit data-decorative="true" light tag -> EXEMPTED!
+                '  <text data-decorative="true" x="960" y="1036" text-anchor="middle" font-size="13" font-family="Inter" fill="#CBD5E1">CONFIDENTIAL</text>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rep = validate_file(svg)
+            contrast_targets = {i["target"] for i in rep["issues"] if i["code"] == "LOW_CONTRAST_TEXT"}
+            self.assertEqual(contrast_targets, {"text_1", "text_2"}, rep["issues"])
 
     def test_pingfang_plus_10_overflow_text_overlap_and_bounds(self):
         from check_svg import validate_file
@@ -623,6 +750,40 @@ class BoardCheckCliAndOverviewTests(unittest.TestCase):
             out = json.loads(chk.stdout)
             self.assertTrue(out["ok"])
             self.assertTrue(Path(out["pages"][0]["png"]).is_file())
+
+    def test_board_check_blocks_multi_hue_low_contrast_with_nonzero_exit_and_supports_lint_only(self):
+        with tempfile.TemporaryDirectory() as raw:
+            proj = Path(raw) / "contrast-cli-proj"
+            self.assertEqual(_run_cli("init", str(proj), "--title", "Contrast Gate CLI").returncode, 0)
+            working = proj / "slides" / "p01.svg"
+
+            for case_name, bg_hex, fg_hex in (
+                ("pale_yellow_on_white", "#FFFFFF", "#FEF08A"),
+                ("light_gray_on_white", "#FFFFFF", "#CBD5E1"),
+                ("pale_cyan_on_light", "#F1F5F9", "#67E8F9"),
+                ("dark_gray_on_dark", "#0C0D11", "#333947"),
+            ):
+                working.write_text(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                    f'  <rect id="bg" data-workbench-id="bg" x="0" y="0" width="1920" height="1080" fill="{bg_hex}"/>\n'
+                    f'  <text id="title" data-workbench-id="title" x="96" y="160" font-size="22" font-family="PingFang SC" fill="{fg_hex}">Contrast Gate CLI</text>\n'
+                    '  <text id="page_num" data-workbench-id="page_num" data-role="chrome" x="1840" y="1040" text-anchor="end" font-size="14" font-family="Inter" fill="#9CA3AF">01 / 01</text>\n'
+                    '</svg>\n',
+                    encoding="utf-8",
+                )
+                lint_res = _run_cli("check", str(proj), "--pages", "p01", "--lint-only", "--summary")
+                self.assertNotEqual(lint_res.returncode, 0, f"{case_name} --lint-only should report failure")
+                lint_out = json.loads(lint_res.stdout)
+                self.assertFalse(lint_out["ok"])
+                self.assertTrue(lint_out["lint_only"])
+                self.assertIn("LOW_CONTRAST_TEXT", lint_out["pages"][0]["issue_codes"])
+
+                chk_res = _run_cli("check", str(proj), "--summary")
+                self.assertNotEqual(chk_res.returncode, 0, f"{case_name} check must exit non-zero")
+                chk_out = json.loads(chk_res.stdout)
+                self.assertFalse(chk_out["ok"])
+                self.assertEqual(chk_out["status"], "fail")
+                self.assertIn("LOW_CONTRAST_TEXT", chk_out["pages"][0]["issue_codes"])
 
     def test_overview_png_loads_cjk_truetype_font(self):
         from render_preview import _load_overview_font, build_overview_png

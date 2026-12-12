@@ -1057,5 +1057,140 @@ class BoardSlotCliAndDirtyGuardTests(unittest.TestCase):
             self.assertGreater(tr_w, 750.0, f"Expected median-based TR quadrant rect width > 750, got {tr_w}")
 
 
+class CjkBalancedWrappingAndBareTextProtectionTests(unittest.TestCase):
+    def test_diagram_and_chart_slots_wrap_cjk_semantically_while_leaving_bare_slide_text_untouched(self):
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            proj = base / "cjk-board"
+            self.assertEqual(_run_board("init", str(proj), "--title", "CJK Slot Wrapping").returncode, 0)
+            self.assertEqual(_run_board("template", "apply", str(proj), "--template-id", "editorial-wireframe").returncode, 0)
+
+            manual_text_str = "处理罗永浩危机的三个步骤：创作者手工排布并受保护的裸文本节点保持单行原样"
+            p1 = proj / "slides" / "p01.svg"
+            p1.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="var(--bg)"/>\n'
+                f'  <text id="creator_bare_heading" data-workbench-id="wb_creator_01" x="96" y="128" font-family="var(--font-sans)" font-size="34" font-weight="700" fill="var(--ink)">{manual_text_str}</text>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(_run_board("commit", "--root", str(proj), "--page", "p01").returncode, 0)
+
+            # 1) Diagram slot (anchored) with narrow node w=230 and long Chinese label + sublabel
+            diag_spec = {
+                "slot_id": "cjk_diag_01",
+                "engine": "diagram",
+                "mode": "anchored",
+                "nodes": [
+                    {
+                        "id": "n1",
+                        "role": "hub",
+                        "shape": "rect",
+                        "cx": 300,
+                        "cy": 430,
+                        "w": 230,
+                        "h": 150,
+                        "label": "处理罗永浩危机的三个步骤",
+                        "sublabel": "高声量低转化渠道的预算重分配策略（2026Q1）",
+                    },
+                    {
+                        "id": "n2",
+                        "role": "node",
+                        "shape": "rect",
+                        "cx": 660,
+                        "cy": 430,
+                        "w": 230,
+                        "h": 150,
+                        "label": "核心渠道转化率显著高于对照组",
+                        "sublabel": "摩擦暴露率下降 +33.2%",
+                    },
+                ],
+                "edges": [
+                    {"from": "n1", "to": "n2", "accent": True, "label": "危机响应与渠道校准闭环"},
+                ],
+            }
+            diag_path = base / "cjk_diag.json"
+            diag_path.write_text(json.dumps(diag_spec, ensure_ascii=False), encoding="utf-8")
+            diag_res = _run_board("slot", "diagram", "--project", str(proj), "--spec", str(diag_path), "--page", "p01")
+            self.assertEqual(diag_res.returncode, 0, diag_res.stdout + diag_res.stderr)
+
+            # 2) Chart slot (grouped-bar + verdictRail) with long Chinese category labels and verdictRail prose
+            chart_spec = {
+                "slot_id": "cjk_chart_01",
+                "engine": "chart",
+                "kind": "grouped-bar",
+                "box": {"x": 860, "y": 250, "width": 620, "height": 640},
+                "unit": "%",
+                "highlight": "垂类直播间",
+                "data": [
+                    {"category": "处理罗永浩危机的三个步骤", "series": "官方旗舰店", "value": 22},
+                    {"category": "处理罗永浩危机的三个步骤", "series": "垂类直播间", "value": 41},
+                    {"category": "高声量低转化渠道的预算重分配", "series": "官方旗舰店", "value": 18},
+                    {"category": "高声量低转化渠道的预算重分配", "series": "垂类直播间", "value": 29},
+                ],
+                "verdictRail": {
+                    "kicker": "VERDICT",
+                    "heroMetric": "+19pp",
+                    "heroLabel": "处理罗永浩危机的三个步骤带来次月复购率显著跃升",
+                    "points": [
+                        {
+                            "heading": "高声量低转化渠道的预算重分配策略",
+                            "detail": "品牌官方旗舰店与达人直播间的复购率在第一季度形成清晰剪刀差（p=0.0001）。",
+                        }
+                    ],
+                },
+            }
+            chart_path = base / "cjk_chart.json"
+            chart_path.write_text(json.dumps(chart_spec, ensure_ascii=False), encoding="utf-8")
+            chart_res = _run_board("slot", "chart", "--project", str(proj), "--spec", str(chart_path), "--page", "p01")
+            self.assertEqual(chart_res.returncode, 0, chart_res.stdout + chart_res.stderr)
+
+            # Reskin across theme to ensure slot recompile also preserves bare <text> untouched
+            self.assertEqual(_run_board("template", "apply", str(proj), "--template-id", "soft-bento").returncode, 0)
+
+            slide_xml = p1.read_text(encoding="utf-8")
+            slide_root = ET.fromstring(slide_xml)
+
+            # Bare creator <text> node outside slots MUST remain single-line verbatim (zero injected <tspan>, exact coords)
+            bare_el = next(el for el in slide_root.iter() if el.get("id") == "creator_bare_heading")
+            self.assertEqual(list(bare_el), [], "Creator bare <text> node must NEVER be wrapped into <tspan> children")
+            self.assertEqual(bare_el.text, manual_text_str)
+            self.assertEqual(bare_el.get("x"), "96")
+            self.assertEqual(bare_el.get("y"), "128")
+
+            # Inside diagram slot: node label "处理罗永浩危机的三个步骤" MUST wrap into >=2 balanced <tspan> lines without splitting "危机" or starting line 2 with "的"
+            diag_g = next(el for el in slide_root.iter() if el.get("data-slot-id") == "cjk_diag_01")
+            diag_texts = [el for el in diag_g.iter() if el.tag.split("}")[-1] == "text"]
+            n1_title_el = next(
+                el for el in diag_texts
+                if "".join(el.itertext()) == "处理罗永浩危机的三个步骤"
+            )
+            n1_tspans = [c.text or "" for c in n1_title_el if c.tag.split("}")[-1] == "tspan"]
+            self.assertGreaterEqual(len(n1_tspans), 2, f"Expected diagram node title to wrap into <tspan>, got {ET.tostring(n1_title_el, encoding='unicode')}")
+            self.assertTrue(any("危机" in ln for ln in n1_tspans), f"Must not split '危机': {n1_tspans}")
+            for ln in n1_tspans[1:]:
+                self.assertNotRegex(ln, r"^[的了与及，。、；：！？）》】」”%]")
+
+            # Inside chart slot: x-axis category label & verdictRail prose MUST wrap into >=2 balanced <tspan> lines obeying Kinsoku
+            chart_g = next(el for el in slide_root.iter() if el.get("data-slot-id") == "cjk_chart_01")
+            chart_texts = [el for el in chart_g.iter() if el.tag.split("}")[-1] == "text"]
+            rail_detail_el = next(
+                el for el in chart_texts
+                if "剪刀差" in "".join(el.itertext())
+            )
+            rail_tspans = [c.text or "" for c in rail_detail_el if c.tag.split("}")[-1] == "tspan"]
+            self.assertGreaterEqual(len(rail_tspans), 2, "Expected long verdictRail detail to wrap into balanced <tspan> lines")
+            for ln in rail_tspans[1:]:
+                self.assertNotRegex(ln, r"^[的了与及，。、；：！？）》】」”%]")
+
+            cat_axis_el = next(
+                el for el in chart_texts
+                if "".join(el.itertext()) == "处理罗永浩危机的三个步骤"
+            )
+            cat_tspans = [c.text or "" for c in cat_axis_el if c.tag.split("}")[-1] == "tspan"]
+            self.assertGreaterEqual(len(cat_tspans), 2, "Expected long grouped-bar x-axis category label to wrap into balanced <tspan> lines")
+            self.assertTrue(any("危机" in ln for ln in cat_tspans), f"Chart category axis must not split '危机': {cat_tspans}")
+
+
 if __name__ == "__main__":
     unittest.main()

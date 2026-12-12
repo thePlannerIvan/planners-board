@@ -5,5 +5,9 @@
   "entry": "scripts/board_store.py",
   "args": ["--command-json", "--browser"],
   "model_only_routes": ["commit_working", "add_page", "delete_page", "resolve", "update_copy", "add_asset"],
+  "read_only_commands": {
+    "keys": ["route", "action", "op"],
+    "values": ["state", "lease", "list_assets", "task", "get"]
+  },
   "max_input_bytes": 16777216
 }

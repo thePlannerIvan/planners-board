@@ -17,6 +17,7 @@ import {
   isMainEntry,
   readabilityFloor,
   runSlotCli,
+  wrapSlotLines,
 } from './slot_utils.mjs';
 
 function norm(dx, dy) {
@@ -185,25 +186,71 @@ function renderNode(node, theme) {
   const labelSize = node.labelSize || (node.role === 'hub' || node.role === 'apex' || node.role === 'base' ? 25 : 22);
   const subSize = node.subSize || 17;
   const hasSub = Boolean(node.sublabel && String(node.sublabel).trim());
-  const titleY = hasSub ? node.cy - 9 : node.cy + labelSize * 0.34;
-  const subY = node.cy + 23;
+  const horizInset = shape === 'ellipse' || shape === 'circle' ? Math.max(28, Math.round(node.w * 0.22)) : 28;
+  const innerW = Math.max(labelSize * 2.4, node.w - horizInset);
+  const titleLines = node.label ? wrapSlotLines(node.label, innerW, labelSize, hasSub ? 2 : 3) : [];
+  const subLines = hasSub ? wrapSlotLines(node.sublabel, innerW, subSize, 2) : [];
 
   const lines = [shapeSvg];
-  if (node.label) {
-    lines.push(
-      `<text x="${node.cx.toFixed(1)}" y="${titleY.toFixed(1)}" text-anchor="middle" font-family="var(--font-sans)" font-size="${labelSize}" font-weight="700" fill="${titleFill}">${esc(node.label)}</text>`
-    );
+  if (titleLines.length <= 1 && subLines.length <= 1) {
+    const titleY = hasSub ? node.cy - 9 : node.cy + labelSize * 0.34;
+    const subY = node.cy + 23;
+    if (titleLines.length === 1 && titleLines[0]) {
+      lines.push(
+        `<text x="${node.cx.toFixed(1)}" y="${titleY.toFixed(1)}" text-anchor="middle" font-family="var(--font-sans)" font-size="${labelSize}" font-weight="700" fill="${titleFill}">${esc(titleLines[0])}</text>`
+      );
+    }
+    if (hasSub && subLines[0]) {
+      lines.push(
+        `<text x="${node.cx.toFixed(1)}" y="${subY.toFixed(1)}" text-anchor="middle" font-family="var(--font-sans)" font-size="${subSize}" font-weight="400" fill="${subFill}">${esc(subLines[0])}</text>`
+      );
+    }
+    return lines.join('\n  ');
   }
-  if (hasSub) {
-    lines.push(
-      `<text x="${node.cx.toFixed(1)}" y="${subY.toFixed(1)}" text-anchor="middle" font-family="var(--font-sans)" font-size="${subSize}" font-weight="400" fill="${subFill}">${esc(node.sublabel)}</text>`
-    );
+
+  const titleStep = Math.round(labelSize * 1.28);
+  const subStep = Math.round(subSize * 1.32);
+  const titleBlockH = titleLines.length ? labelSize + (titleLines.length - 1) * titleStep : 0;
+  const subBlockH = subLines.length ? subSize + (subLines.length - 1) * subStep : 0;
+  const interGap = titleLines.length && subLines.length ? 10 : 0;
+  const totalTextH = titleBlockH + interGap + subBlockH;
+  const blockTop = node.cy - totalTextH / 2;
+
+  if (titleLines.length) {
+    const firstBaseY = blockTop + labelSize * 0.84;
+    if (titleLines.length === 1) {
+      lines.push(
+        `<text x="${node.cx.toFixed(1)}" y="${firstBaseY.toFixed(1)}" text-anchor="middle" font-family="var(--font-sans)" font-size="${labelSize}" font-weight="700" fill="${titleFill}">${esc(titleLines[0])}</text>`
+      );
+    } else {
+      const tspans = titleLines
+        .map((ln, idx) => `<tspan x="${node.cx.toFixed(1)}" dy="${idx === 0 ? 0 : titleStep}">${esc(ln)}</tspan>`)
+        .join('');
+      lines.push(
+        `<text x="${node.cx.toFixed(1)}" y="${firstBaseY.toFixed(1)}" text-anchor="middle" font-family="var(--font-sans)" font-size="${labelSize}" font-weight="700" fill="${titleFill}">${tspans}</text>`
+      );
+    }
+  }
+  if (subLines.length) {
+    const subFirstY = blockTop + titleBlockH + interGap + subSize * 0.84;
+    if (subLines.length === 1) {
+      lines.push(
+        `<text x="${node.cx.toFixed(1)}" y="${subFirstY.toFixed(1)}" text-anchor="middle" font-family="var(--font-sans)" font-size="${subSize}" font-weight="400" fill="${subFill}">${esc(subLines[0])}</text>`
+      );
+    } else {
+      const tspans = subLines
+        .map((ln, idx) => `<tspan x="${node.cx.toFixed(1)}" dy="${idx === 0 ? 0 : subStep}">${esc(ln)}</tspan>`)
+        .join('');
+      lines.push(
+        `<text x="${node.cx.toFixed(1)}" y="${subFirstY.toFixed(1)}" text-anchor="middle" font-family="var(--font-sans)" font-size="${subSize}" font-weight="400" fill="${subFill}">${tspans}</text>`
+      );
+    }
   }
   return lines.join('\n  ');
 }
 
-function renderMultilineLabel(label, x, y, anchor, color, size = 18) {
-  const parts = String(label).split('\n');
+function renderMultilineLabel(label, x, y, anchor, color, size = 18, maxWidthPx = 280) {
+  const parts = wrapSlotLines(String(label), maxWidthPx, size, 3);
   if (parts.length === 1) {
     return `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="${anchor}" font-family="var(--font-sans)" font-size="${size}" font-weight="600" fill="${color}">${esc(parts[0])}</text>`;
   }
@@ -377,15 +424,23 @@ async function compileElk(spec, theme, floor, options = {}) {
   const sizedNodes = (spec.nodes || []).map((n) => {
     const labelSize = n.labelSize || (n.role === 'hub' || n.role === 'apex' ? 24 : 21);
     const subSize = n.subSize || 16;
+    const hasSub = Boolean(n.sublabel && String(n.sublabel).trim());
     if (n.label) fontCandidates.push(labelSize);
-    if (n.sublabel && String(n.sublabel).trim()) fontCandidates.push(subSize);
-    const minW = Math.ceil(Math.max(estimateTextPx(n.label, labelSize), estimateTextPx(n.sublabel, subSize)) + 68);
+    if (hasSub) fontCandidates.push(subSize);
+    const maxSingleLineW = n.maxTextWidth ?? Math.max((n.w || 250) - 32, 320);
+    const titleLines = n.label ? wrapSlotLines(n.label, maxSingleLineW, labelSize, hasSub ? 2 : 3) : [];
+    const subLines = hasSub ? wrapSlotLines(n.sublabel, maxSingleLineW, subSize, 2) : [];
+    const maxTitleW = titleLines.length ? Math.max(...titleLines.map((l) => estimateTextPx(l, labelSize))) : 0;
+    const maxSubW = subLines.length ? Math.max(...subLines.map((l) => estimateTextPx(l, subSize))) : 0;
+    const minW = Math.ceil(Math.max(maxTitleW, maxSubW) + 68);
+    const extraTitleH = Math.max(0, titleLines.length - 1) * Math.round(labelSize * 1.3);
+    const extraSubH = Math.max(0, subLines.length - 1) * Math.round(subSize * 1.32);
     return {
       ...n,
       labelSize,
       subSize,
       _w: Math.max(n.w || 250, minW),
-      _h: Math.max(n.h || 110, 114),
+      _h: Math.max(n.h || 110, 114 + extraTitleH + extraSubH),
     };
   });
 

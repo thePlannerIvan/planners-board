@@ -19,6 +19,7 @@ import {
   readabilityFloor,
   runSlotCli,
   serializeXmlNode,
+  wrapSlotLines,
 } from './slot_utils.mjs';
 
 const ZERO_AREA_PATH_RE = /^M[-+]?[\d.]+,[-+]?[\d.]+(?:[hHvV]0)+[zZ]?$/;
@@ -58,6 +59,7 @@ function validateChartBoxAndFonts(box, plotW, plotH, fontCandidates, floor) {
 function baseChartConfig(mode) {
   return {
     font: 'var(--font-sans)',
+    lineBreak: '\n',
     view: { stroke: null },
     legend: { disable: true },
     axis: {
@@ -81,12 +83,20 @@ function buildRankedBarSpec(spec, theme, floor) {
   const titleFontSize = spec.titleFontSize ?? 16;
   const valueFontSize = spec.valueFontSize ?? 22;
 
-  const rows = (spec.data || []).map((d) => ({
-    ...d,
-    isFocus: Boolean(d.highlight || d.label === spec.highlight),
-    valueLabel: `${d.value}${spec.unit || ''}`,
-  }));
-  const estLabelPx = Math.max(...rows.map((r) => estimateTextPx(r.label, labelFontSize)), 160) + 46;
+  const maxRankLabelW = Math.max(140, Math.round(box.width * 0.42) - 46);
+  const rows = (spec.data || []).map((d) => {
+    const rawLabel = String(d.label ?? '');
+    const wrappedLines = wrapSlotLines(rawLabel, maxRankLabelW, labelFontSize, 2);
+    return {
+      ...d,
+      rawLabel,
+      label: wrappedLines.join('\n'),
+      _maxLinePx: Math.max(...wrappedLines.map((ln) => estimateTextPx(ln, labelFontSize)), 0),
+      isFocus: Boolean(d.highlight || rawLabel === spec.highlight),
+      valueLabel: `${d.value}${spec.unit || ''}`,
+    };
+  });
+  const estLabelPx = Math.max(...rows.map((r) => r._maxLinePx), 160) + 46;
   const leftReserved = Math.min(Math.round(estLabelPx), Math.round(box.width * 0.45));
   const plotW = box.width - leftReserved - 34;
   const plotH = box.height - 80;
@@ -413,15 +423,28 @@ function buildStackedBarSpec(spec, theme, floor) {
 
   const rawRows = spec.data || [];
   const { uniqueSeries, colorRange, textRange } = buildSeriesPalette(rawRows, spec);
-  const totalsByCat = new Map();
+  const rawCats = [];
   for (const d of rawRows) {
     const cat = String(d.category ?? d.label ?? d.x ?? '').trim();
+    if (!rawCats.includes(cat)) rawCats.push(cat);
+  }
+  const catMaxW = Math.max(96, Math.floor((box.width - 130) / Math.max(1, rawCats.length)) - 18);
+  const catWrapMap = new Map(
+    rawCats.map((cat) => [cat, wrapSlotLines(cat, catMaxW, labelFontSize, 2).join('\n')])
+  );
+  const hasWrappedCat = [...catWrapMap.values()].some((v) => v.includes('\n'));
+
+  const totalsByCat = new Map();
+  for (const d of rawRows) {
+    const rawCat = String(d.category ?? d.label ?? d.x ?? '').trim();
+    const cat = catWrapMap.get(rawCat) || rawCat;
     totalsByCat.set(cat, (totalsByCat.get(cat) || 0) + (Number(d.value) || 0));
   }
   const maxTotal = Math.max(...totalsByCat.values(), 1);
 
   const rows = rawRows.map((d) => {
-    const category = String(d.category ?? d.label ?? d.x ?? '').trim();
+    const rawCat = String(d.category ?? d.label ?? d.x ?? '').trim();
+    const category = catWrapMap.get(rawCat) || rawCat;
     const series = String(d.series ?? d.categoryGroup ?? d.group ?? '系列').trim() || '系列';
     const val = Number(d.value) || 0;
     const catTotal = totalsByCat.get(category) || 1;
@@ -436,7 +459,7 @@ function buildStackedBarSpec(spec, theme, floor) {
   const yTitleH = spec.yTitle ? 28 : 0;
   const topOffset = legendH + yTitleH;
   const plotW = box.width - 110;
-  const plotH = box.height - 96 - topOffset;
+  const plotH = box.height - (hasWrappedCat ? 114 : 96) - topOffset;
   validateChartBoxAndFonts(box, plotW, plotH, fontCandidates, floor);
 
   const totalRows = normalized
@@ -587,8 +610,20 @@ function buildGroupedBarSpec(spec, theme, floor) {
 
   const rawRows = spec.data || [];
   const { uniqueSeries, focusSeries, colorRange } = buildSeriesPalette(rawRows, spec);
+  const rawCats = [];
+  for (const d of rawRows) {
+    const cat = String(d.category ?? d.label ?? d.x ?? '').trim();
+    if (!rawCats.includes(cat)) rawCats.push(cat);
+  }
+  const catMaxW = Math.max(96, Math.floor((box.width - 130) / Math.max(1, rawCats.length)) - 18);
+  const catWrapMap = new Map(
+    rawCats.map((cat) => [cat, wrapSlotLines(cat, catMaxW, labelFontSize, 2).join('\n')])
+  );
+  const hasWrappedCat = [...catWrapMap.values()].some((v) => v.includes('\n'));
+
   const rows = rawRows.map((d) => {
-    const category = String(d.category ?? d.label ?? d.x ?? '').trim();
+    const rawCat = String(d.category ?? d.label ?? d.x ?? '').trim();
+    const category = catWrapMap.get(rawCat) || rawCat;
     const series = String(d.series ?? d.categoryGroup ?? d.group ?? '系列').trim() || '系列';
     const val = Number(d.value) || 0;
     return {
@@ -607,7 +642,7 @@ function buildGroupedBarSpec(spec, theme, floor) {
   const yTitleH = spec.yTitle ? 28 : 0;
   const topOffset = legendH + yTitleH;
   const plotW = box.width - 110;
-  const plotH = box.height - 96 - topOffset;
+  const plotH = box.height - (hasWrappedCat ? 114 : 96) - topOffset;
   validateChartBoxAndFonts(box, plotW, plotH, fontCandidates, floor);
 
   return {
@@ -1021,28 +1056,47 @@ function sanitizeVegaSvg(rawSvg, spec, theme, options = {}) {
     const rx = Math.min(Math.max(box.x + box.width + 48, Math.round(tx + vw + 28)), maxRight - 240);
     const rw = maxRight - rx;
     const ry = box.y + 8;
-    const rh = Math.max(460, vh + topOffset);
     const mode = theme.surfaceMode;
     const cardStroke = mode === 'bento' ? 'none' : mode === 'dark-cockpit' ? 'var(--line)' : 'var(--line-soft)';
     const cardRadius = mode === 'wireframe' ? 0 : theme.radius;
+    const railTextW = Math.max(150, rw - 64);
 
-    const bullets = (spec.verdictRail.points || [])
-      .map((pt, idx) => {
-        const py = ry + 260 + idx * 108;
-        return `
-      <line x1="${rx + 32}" y1="${py - 28}" x2="${rx + rw - 32}" y2="${py - 28}" stroke="var(--line-soft)" stroke-width="1"/>
-      <text x="${rx + 32}" y="${py}" font-family="var(--font-sans)" font-size="20" font-weight="700" fill="var(--ink)">${esc(pt.heading)}</text>
-      <text x="${rx + 32}" y="${py + 32}" font-family="var(--font-sans)" font-size="17" font-weight="400" fill="var(--ink-2)">${esc(pt.detail)}</text>`;
-      })
-      .join('');
+    const renderRailText = (lines, xPos, yPos, fontSize, fontWeight, fill) => {
+      if (lines.length <= 1) {
+        return `<text x="${xPos}" y="${yPos}" font-family="var(--font-sans)" font-size="${fontSize}" font-weight="${fontWeight}" fill="${fill}">${esc(lines[0] || '')}</text>`;
+      }
+      const step = Math.round(fontSize * 1.34);
+      const tspans = lines
+        .map((ln, idx) => `<tspan x="${xPos}" dy="${idx === 0 ? 0 : step}">${esc(ln)}</tspan>`)
+        .join('');
+      return `<text x="${xPos}" y="${yPos}" font-family="var(--font-sans)" font-size="${fontSize}" font-weight="${fontWeight}" fill="${fill}">${tspans}</text>`;
+    };
+
+    const heroLines = wrapSlotLines(spec.verdictRail.heroLabel || '', railTextW, 21, 2);
+    const heroTextSvg = renderRailText(heroLines, rx + 32, ry + 190, 21, '700', 'var(--ink)');
+    let bulletCursorY = ry + 260 + Math.max(0, heroLines.length - 1) * 28;
+    const bulletBlocks = [];
+    for (const pt of spec.verdictRail.points || []) {
+      const headLines = wrapSlotLines(pt.heading || '', railTextW, 20, 2);
+      const detLines = wrapSlotLines(pt.detail || '', railTextW, 17, 3);
+      const headStep = Math.round(20 * 1.34);
+      const detStep = Math.round(17 * 1.34);
+      const detY = bulletCursorY + 32 + Math.max(0, headLines.length - 1) * headStep;
+      bulletBlocks.push(`
+      <line x1="${rx + 32}" y1="${bulletCursorY - 28}" x2="${rx + rw - 32}" y2="${bulletCursorY - 28}" stroke="var(--line-soft)" stroke-width="1"/>
+      ${renderRailText(headLines, rx + 32, bulletCursorY, 20, '700', 'var(--ink)')}
+      ${renderRailText(detLines, rx + 32, detY, 17, '400', 'var(--ink-2)')}`);
+      bulletCursorY = detY + Math.max(0, detLines.length - 1) * detStep + 76;
+    }
+    const rh = Math.max(460, vh + topOffset, bulletCursorY - ry - 24);
 
     railSvg = `
     <g data-chart-rail="true">
       <rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="${cardRadius}" fill="var(--surface)" ${cardStroke === 'none' ? 'stroke="none"' : `stroke="${cardStroke}" stroke-width="1.2"`}/>
       <text x="${rx + 32}" y="${ry + 62}" font-family="var(--font-num)" font-size="15" font-weight="700" letter-spacing="0.1em" fill="var(--ink-3)">${esc(spec.verdictRail.kicker || 'KEY TAKEAWAY')}</text>
       <text x="${rx + 32}" y="${ry + 146}" font-family="var(--font-num)" font-size="76" font-weight="800" fill="var(--accent)">${esc(spec.verdictRail.heroMetric)}</text>
-      <text x="${rx + 32}" y="${ry + 190}" font-family="var(--font-sans)" font-size="21" font-weight="700" fill="var(--ink)">${esc(spec.verdictRail.heroLabel)}</text>
-      ${bullets}
+      ${heroTextSvg}
+      ${bulletBlocks.join('')}
     </g>`;
   }
 

@@ -9,16 +9,16 @@
     "layouts/split-2to1-chart.svg": "7bfe2b6fa3978788860c414f8c638dcc08111b6d5e7eb9a5c2292c52c7d3b48d",
     "layouts/spotlight-manifesto.svg": "1119f5144bca2dcee365fe867cbc8bb54a7a32cde62885ca540a400e99241159",
     "layouts/visual-evidence.svg": "83fd8a587876feaeccd8f2cf1e36848a02e965334e889f6d43a6a14053972c98",
-    "previews/architecture-flow.jpg": "1245f44fd47618b1b3da1eab13be6324ad7caf9f2774c4c1d29c2813fa8ea59b",
-    "previews/consulting-ledger.jpg": "f90cc5efd627d24ce9de02ba446a489b4915611a9e901cd6f76a0ba213ca9f14",
-    "previews/polar-comparison.jpg": "15d4a4c1792403ffcb1abc43dcd75b39b85033d03162b911a30cc866a374727c",
-    "previews/split-2to1-chart.jpg": "2a678a23ea33ab5de44a6186b222ec2495a80a0bdadebad5c3db11aa55731219",
-    "previews/spotlight-manifesto.jpg": "3f1be436231b3ccd4b00164fb3c7a9051696eb503192964645546df87b940b15",
-    "previews/visual-evidence.jpg": "b8af834938bed86f5bc600013d781085455179728ebcce85e630c6beb4ea11f3",
-    "tokens.css": "1ddad13efe30ed345f72e9eebf7d19f65d72f7709a8b326d3a12d6cf02db63f5"
+    "previews/architecture-flow.jpg": "681bfbd2582439f4ed8fcf749679f58f496c8a2e3bbec5ecfa5645e5c887bb9c",
+    "previews/consulting-ledger.jpg": "8241fdfa20fddab93decd4781e05fd1ce6c0dc27e5e5e5c674f21e0a2ff1dfc2",
+    "previews/polar-comparison.jpg": "25ed3e9e01252c1cfac814b5e1efd93c1f8434ff73f708fbe7b971849f5bdaf4",
+    "previews/split-2to1-chart.jpg": "1da8b0db3717b3db22a2bca13c2796e3e36e9a4cd3eee5c670aec096eef447c6",
+    "previews/spotlight-manifesto.jpg": "acedffb3446498e0f5a130ba0e34cb1925fa0d105c3b7f343986f101e6918b4f",
+    "previews/visual-evidence.jpg": "65f4b276b5262fddb2c717dc830fa2bfdfe134ef6b15bd4c7046d095e9f14e45",
+    "tokens.css": "3d0bf43cacf97b3fc4544f408fde96d74be24984ab582205a5de89c052ceda6a"
   },
   "label": "暗色座舱",
-  "pack_sha256": "804b52e2472070d3dfebc75e3a54ae965c2d72f89b045037463f52240e3c3ed8",
+  "pack_sha256": "1795cb9832398131c574de345dabf60089cdbe5a8f3005fe4a917b290069afa0",
   "surface_mode": "dark-cockpit",
   "template_id": "dark-cockpit"
 }

@@ -16,7 +16,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from board_store import CONTENT_REL, StoreError, VIEW, atomic, load  # noqa: E402
 from lib.canvas_frame import project_frame  # noqa: E402
-from lib.common import node_binary, sha256_bytes  # noqa: E402
+from lib.common import assert_written_artifact, node_binary, sha256_bytes  # noqa: E402
 from lib.svg_style_inline import upsert_root_theme_style  # noqa: E402
 from template_ops import DEFAULT_LIBRARY_DIR, parse_tokens_css  # noqa: E402
 
@@ -252,6 +252,7 @@ def compile_slot(
                 engine=engine,
             )
 
+        assert_written_artifact(tmp_out, "svg_fragment")
         fragment_svg = tmp_out.read_text(encoding="utf-8")
     finally:
         if tmp_out.exists():
@@ -264,6 +265,7 @@ def compile_slot(
     if out_path:
         out_file = Path(out_path).expanduser().resolve()
         atomic(out_file, fragment_svg.encode("utf-8"))
+        assert_written_artifact(out_file, "svg_fragment")
         written_out = str(out_file)
 
     replaced = False
@@ -282,6 +284,7 @@ def compile_slot(
         if not serialized.endswith("\n"):
             serialized += "\n"
         atomic(slide_path, serialized.encode("utf-8"))
+        assert_written_artifact(slide_path, "svg")
 
     if project is not None and page_key:
         _mirror_slot_spec(project, page_key, slot_id, engine, density_mode, spec_obj)
@@ -315,6 +318,7 @@ def _mirror_slot_spec(project_dir, page_key, slot_id, engine, mode, spec_obj):
         "spec": spec_obj,
     }
     atomic(mirror_path, (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    assert_written_artifact(mirror_path, "json")
 
 
 def _mirrored_slot_record(project_dir, page_key, slot_id):

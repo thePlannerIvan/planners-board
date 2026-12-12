@@ -24,7 +24,7 @@ from board_store import (  # noqa: E402
 )
 from check_svg import DEFAULT_MODE, validate_file  # noqa: E402
 from lib.canvas_frame import frame_from_manifest  # noqa: E402
-from lib.common import sha256_bytes, sha256_file  # noqa: E402
+from lib.common import assert_written_artifact, sha256_bytes, sha256_file  # noqa: E402
 from lib.svg_inline_view import inline_svg_document  # noqa: E402
 from lib.svg_to_ppt import convert_svgs_to_pptx  # noqa: E402
 
@@ -183,8 +183,7 @@ def _export_pdf_file(frozen, canvas, draft_pdf, expected_pages):
             finally:
                 browser.close()
 
-    if not draft_pdf.is_file() or draft_pdf.read_bytes()[:5] != b"%PDF-":
-        raise ValueError("Chromium PDF export did not produce a valid PDF file")
+    assert_written_artifact(draft_pdf, "pdf")
 
     try:
         import fitz
@@ -207,14 +206,26 @@ def _validate_existing_export(job, rec, frozen):
         pptx_target = job / "final_deck.pptx"
         if not pptx_target.is_file() or rec.get("pptx_sha256") != sha256_file(pptx_target):
             raise StoreError("damaged_export", "Recorded PPTX artifact checksum mismatch")
+        try:
+            assert_written_artifact(pptx_target, "pptx")
+        except ValueError as exc:
+            raise StoreError("damaged_export", f"Recorded PPTX artifact is unreadable: {exc}") from exc
         for fname, hkey in (("speaker_notes.json", "notes_sha256"), ("conversion.json", "conversion_report_sha256")):
             artifact = job / fname
             if not artifact.is_file() or rec.get(hkey) != sha256_file(artifact):
                 raise StoreError("damaged_export", f"Recorded export artifact damaged: {fname}")
+            try:
+                assert_written_artifact(artifact, "json")
+            except ValueError as exc:
+                raise StoreError("damaged_export", f"Recorded export artifact damaged ({fname}): {exc}") from exc
     if has_pdf:
         pdf_target = job / "final_deck.pdf"
         if not pdf_target.is_file() or rec.get("pdf_sha256") != sha256_file(pdf_target):
             raise StoreError("damaged_export", "Recorded PDF artifact checksum mismatch")
+        try:
+            assert_written_artifact(pdf_target, "pdf")
+        except ValueError as exc:
+            raise StoreError("damaged_export", f"Recorded PDF artifact is unreadable: {exc}") from exc
     return has_pptx, has_pdf
 
 
@@ -222,9 +233,13 @@ def _publish_latest_export(root, rec):
     with _export_lock(root / OUTPUT_REL):
         if rec.get("output_path") and Path(rec["output_path"]).is_file():
             _copy_atomic_alias(rec["output_path"], root / "final_deck.pptx", ".pptx")
+            assert_written_artifact(root / "final_deck.pptx", "pptx")
         if rec.get("pdf_output_path") and Path(rec["pdf_output_path"]).is_file():
             _copy_atomic_alias(rec["pdf_output_path"], root / "final_deck.pdf", ".pdf")
-        atomic(root / OUTPUT_REL / "export.json", encoded(rec))
+            assert_written_artifact(root / "final_deck.pdf", "pdf")
+        export_json_path = root / OUTPUT_REL / "export.json"
+        atomic(export_json_path, encoded(rec))
+        assert_written_artifact(export_json_path, "json")
 
 
 def export_deck(project_dir, *, snapshot_path=None, fmt="pptx"):
@@ -302,7 +317,11 @@ def export_deck(project_dir, *, snapshot_path=None, fmt="pptx"):
             prs = Presentation(draft_pptx)
             if len(prs.slides) != len(frozen["order"]):
                 raise StoreError("export_mismatch", "Exported PPTX slide count differs from snapshot order")
+            assert_written_artifact(draft_pptx, "pptx")
+            assert_written_artifact(notes_path, "json")
+            assert_written_artifact(report_path, "json")
             os.replace(draft_pptx, pptx_target)
+            assert_written_artifact(pptx_target, "pptx")
             rec.update({
                 "output_path": str(pptx_target),
                 "pptx_sha256": sha256_file(pptx_target),
@@ -318,6 +337,7 @@ def export_deck(project_dir, *, snapshot_path=None, fmt="pptx"):
             draft_pdf = job / ".final_deck.pdf"
             _export_pdf_file(frozen, canvas, draft_pdf, len(frozen["order"]))
             os.replace(draft_pdf, pdf_target)
+            assert_written_artifact(pdf_target, "pdf")
             rec.update({
                 "pdf_output_path": str(pdf_target),
                 "pdf_sha256": sha256_file(pdf_target),
@@ -328,5 +348,6 @@ def export_deck(project_dir, *, snapshot_path=None, fmt="pptx"):
         rec["format"] = "both" if (has_pptx and has_pdf) else ("pdf" if has_pdf else "pptx")
         rec["ok"] = True
         atomic(record_path, encoded(rec))
+        assert_written_artifact(record_path, "json")
         _publish_latest_export(root, rec)
         return rec

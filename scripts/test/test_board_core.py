@@ -79,6 +79,13 @@ class CoreSkeletonAndIntakeTests(unittest.TestCase):
             manifest.get("model_only_routes"),
             ["commit_working", "add_page", "delete_page", "resolve", "update_copy", "add_asset"],
         )
+        self.assertEqual(
+            manifest.get("read_only_commands"),
+            {
+                "keys": ["route", "action", "op"],
+                "values": ["state", "lease", "list_assets", "task", "get"],
+            },
+        )
         self.assertEqual(manifest.get("max_input_bytes"), 16777216)
         entry_path = (SKILL_ROOT / manifest["entry"]).resolve()
         self.assertTrue(entry_path.is_file())

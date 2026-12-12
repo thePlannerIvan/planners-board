@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadTheme } from './theme.mjs';
+import { wrapBalancedCjkLines } from './cjk-line-break.mjs';
 
 const STRIP_HASH_ATTRS = new Set([
   'xmlns',
@@ -25,6 +26,14 @@ export function estimateTextPx(str, fontSize) {
     w += /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/.test(ch) ? fontSize * 1.12 : fontSize * 0.62;
   }
   return w;
+}
+
+export function wrapSlotLines(str, maxWidthPx, fontSize = 18, maxLines = 3) {
+  return wrapBalancedCjkLines(str, maxWidthPx, {
+    fontSize,
+    maxLines,
+    measureText: estimateTextPx,
+  });
 }
 
 function escText(s) {

@@ -10,9 +10,74 @@ import shutil
 import struct
 import sys
 import tempfile
+import zipfile
 from xml.etree import ElementTree as ET
 
 from lib.planners_modules import resolve_module
+
+
+def assert_written_artifact(path, fmt):
+    """Hard-assert that an output file exists, has size > 0, and has valid magic header / root structure."""
+    target = Path(path)
+    if not target.is_file():
+        raise ValueError(f"Expected {fmt} artifact does not exist on disk: {target}")
+    size = target.stat().st_size
+    if size <= 0:
+        raise ValueError(f"Written {fmt} artifact is empty (0 bytes): {target}")
+
+    kind = str(fmt or "").strip().lower()
+    if kind in ("svg", "svg_fragment"):
+        raw = target.read_text(encoding="utf-8-sig")
+        if not raw.strip() or "\x00" in raw:
+            raise ValueError(f"Written {kind} artifact is blank or contains null bytes: {target}")
+        try:
+            root = ET.fromstring(raw)
+        except ET.ParseError as exc:
+            raise ValueError(f"Written {kind} artifact is not valid XML ({target}): {exc}") from exc
+        local_tag = root.tag.split("}", 1)[-1] if "}" in root.tag else root.tag
+        allowed = ("svg",) if kind == "svg" else ("svg", "g")
+        if local_tag not in allowed:
+            raise ValueError(f"Written {kind} artifact has root <{local_tag}>, expected {allowed}: {target}")
+    elif kind == "json":
+        raw = target.read_text(encoding="utf-8-sig")
+        if not raw.strip():
+            raise ValueError(f"Written JSON artifact is whitespace-only: {target}")
+        try:
+            json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Written JSON artifact is invalid JSON ({target}): {exc}") from exc
+    elif kind == "pdf":
+        raw = target.read_bytes()
+        if raw[:5] != b"%PDF-" or b"%%EOF" not in raw[-4096:]:
+            raise ValueError(f"Written PDF artifact lacks valid %PDF- header or %%EOF trailer: {target}")
+    elif kind == "pptx":
+        with target.open("rb") as fh:
+            magic = fh.read(4)
+        if magic != b"PK\x03\x04" or not zipfile.is_zipfile(target):
+            raise ValueError(f"Written PPTX artifact lacks PK\\x03\\x04 ZIP header or valid archive directory: {target}")
+        with zipfile.ZipFile(target, "r") as zf:
+            names = set(zf.namelist())
+        if "[Content_Types].xml" not in names or "ppt/presentation.xml" not in names:
+            raise ValueError(f"Written PPTX archive is missing required OpenXML entries: {target}")
+    elif kind == "html":
+        raw = target.read_text(encoding="utf-8-sig")
+        if (
+            not raw.strip()
+            or "\x00" in raw
+            or not re.search(r"<html[\s>]", raw, re.I)
+            or not re.search(r"</body>", raw, re.I)
+            or not re.search(r"</html>\s*$", raw, re.I)
+        ):
+            raise ValueError(f"Written HTML artifact is malformed or missing closing </body></html> tags: {target}")
+    elif kind == "png":
+        with target.open("rb") as fh:
+            magic = fh.read(8)
+        if magic != b"\x89PNG\r\n\x1a\n":
+            raise ValueError(f"Written PNG artifact lacks valid PNG signature: {target}")
+    else:
+        raise ValueError(f"Unsupported artifact format for assertion: {fmt}")
+
+    return {"path": str(target.resolve()), "bytes": size}
 
 
 def atomic_bytes(path, data):

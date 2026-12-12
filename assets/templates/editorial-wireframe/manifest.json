@@ -9,16 +9,16 @@
     "layouts/split-2to1-chart.svg": "7bfe2b6fa3978788860c414f8c638dcc08111b6d5e7eb9a5c2292c52c7d3b48d",
     "layouts/spotlight-manifesto.svg": "1119f5144bca2dcee365fe867cbc8bb54a7a32cde62885ca540a400e99241159",
     "layouts/visual-evidence.svg": "83fd8a587876feaeccd8f2cf1e36848a02e965334e889f6d43a6a14053972c98",
-    "previews/architecture-flow.jpg": "5a1e888e06160c5909f88d42882bd151b3de298757c8eb3e85382fccdc9752ff",
-    "previews/consulting-ledger.jpg": "29746fcea10877800016b42cdeb6151eb93618d1f1e0a29bcfc41599f000af65",
-    "previews/polar-comparison.jpg": "576daf09906af9766dbbbc380f749564bfae85a0506ab018d09974f0dbb6ce7b",
-    "previews/split-2to1-chart.jpg": "0543603098967585438b02056cfe174d3abb06b9b0b5b6b9544aa9716683d3c2",
-    "previews/spotlight-manifesto.jpg": "0734e637517a2e812bcac0de818e8e93065e1832f2e31e986755de71125de2c8",
-    "previews/visual-evidence.jpg": "c7820bd1c93cf84c389fa5359ecd2aa145bffd227bc4673825c15c0a6005a459",
-    "tokens.css": "376567a394c8a3f292bd320ee67c5cb556abf5d637218bdddf4ea5e0eccfebe4"
+    "previews/architecture-flow.jpg": "6c30f42b5368e86f002a1346e7601a7d554fbb402b6467a744d4f06b0ba109d1",
+    "previews/consulting-ledger.jpg": "a410945196f4a0d3e468ee09904fb96d6e52bd5f006a09845d57181d800b01d4",
+    "previews/polar-comparison.jpg": "67e7eb630f3cfb825ece1faf6a3081ce0ff1657750e78a4275472175ddba663d",
+    "previews/split-2to1-chart.jpg": "40ce6e8adf4090ac99b1ec90daf2e05a2d273be5e4e183de8edb06553d8f1586",
+    "previews/spotlight-manifesto.jpg": "abfde523e2087c8b707026165c6dfbe25d597201ffe4c2e11f30cd05ed31df73",
+    "previews/visual-evidence.jpg": "1d3261780ed60a83fdb08f2e185c235251c8fe2b5d4f2e45977935a81ad6c6b6",
+    "tokens.css": "c870b1671fe9e65a6fbf5500a50b55453314c558f0910918d521de9a455306a5"
   },
   "label": "框线印刷",
-  "pack_sha256": "ae1b2f26436685ee1cd699004c11d766d4833e6fdbfcd70d3f4455c37f5a1785",
+  "pack_sha256": "222c3577a69b304a7f7cb5a95397de84c14826c663794050c12a91c1958c17dc",
   "surface_mode": "wireframe",
   "template_id": "editorial-wireframe"
 }

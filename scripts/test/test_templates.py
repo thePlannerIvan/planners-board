@@ -50,6 +50,25 @@ class TemplateVerifyTests(unittest.TestCase):
             layouts_doc = json.loads((pack_dir / "layouts.json").read_text(encoding="utf-8"))
             self.assertGreaterEqual(len(layouts_doc.get("layouts", [])), 6)
 
+    def test_all_builtin_template_layouts_pass_wcag_check_svg_gate_with_zero_false_positives(self):
+        sys.path.insert(0, str(SKILL_ROOT / "scripts"))
+        from check_svg import validate_file
+        from template_ops import parse_tokens_css
+
+        for tid in BUILTIN_IDS:
+            pack_dir = TEMPLATES_DIR / tid
+            tokens = parse_tokens_css((pack_dir / "tokens.css").read_text(encoding="utf-8"))
+            page_mode = tokens.get("density-default") if tokens.get("density-default") in ("读", "讲") else "读"
+            for svg_path in sorted((pack_dir / "layouts").glob("*.svg")):
+                rep = validate_file(svg_path, page_mode=page_mode)
+                blocking_or_warn = [i for i in rep["issues"] if i["severity"] in ("error", "warning")]
+                self.assertEqual(
+                    blocking_or_warn,
+                    [],
+                    f"{tid}/{svg_path.name} failed check_svg gate: {blocking_or_warn}",
+                )
+                self.assertEqual(rep["status"], "pass", f"{tid}/{svg_path.name}: {rep}")
+
     def test_verify_rejects_surface_grammar_and_layout_violations(self):
         with tempfile.TemporaryDirectory() as raw:
             base = Path(raw)

@@ -112,7 +112,7 @@ def _hex_to_rgb(hex_color):
 def _relative_luminance(rgb):
     def _lin(channel):
         c = channel / 255.0
-        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
 
     r, g, b = rgb
     return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)

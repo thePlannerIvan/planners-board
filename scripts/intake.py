@@ -39,7 +39,7 @@ from board_store import (
     view_bytes,
 )
 from lib.canvas_frame import Canvas, project_frame
-from lib.common import image_dimensions, node_binary, sha256_bytes, sha256_file
+from lib.common import assert_written_artifact, image_dimensions, node_binary, sha256_bytes, sha256_file
 from lib.doc_assets import (
     default_manifest_path,
     is_relative_asset_path,
@@ -875,6 +875,12 @@ def init_project(project_dir, *, source=None, title=None, width=1920, height=108
             root.rmdir()
         os.replace(staging, root)
         head = ensure_store(root)
+        assert_written_artifact(root / MANIFEST_REL, "json")
+        assert_written_artifact(root / CONTENT_REL, "json")
+        assert_written_artifact(root / SOURCE_ASSETS_REL, "json")
+        assert_written_artifact(root / "_internal" / "store" / "head.json", "json")
+        for key in head["order"]:
+            assert_written_artifact(root / VIEW / f"{key}.svg", "svg")
         return {
             "ok": True,
             "project": str(root),
