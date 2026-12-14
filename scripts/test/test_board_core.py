@@ -93,11 +93,17 @@ class CoreSkeletonAndIntakeTests(unittest.TestCase):
 
         top_help = _run_cli("--help")
         self.assertEqual(top_help.returncode, 0, top_help.stderr)
-        for sub in ("init", "state", "get", "add-page", "delete-page", "update-copy", "sync-upstream", "asset", "commit", "resolve", "slot", "check", "review", "export", "template", "wait"):
+        for sub in ("init", "state", "get", "add-page", "delete-page", "update-copy", "sync-upstream", "asset", "commit", "resolve", "slot", "check", "review", "export", "theme", "wait"):
             sub_help = _run_cli(sub, "--help")
             self.assertEqual(sub_help.returncode, 0, f"{sub} --help failed: {sub_help.stderr}")
+        self.assertNotEqual(_run_cli("template", "--help").returncode, 0)
+        self.assertNotEqual(_run_cli("layout", "--help").returncode, 0)
 
     def test_single_page_title_quick_init_and_browser_state_get(self):
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        import check_svg
+
         with tempfile.TemporaryDirectory() as raw:
             proj = Path(raw) / "arch-board"
             res = _run_cli("init", str(proj), "--title", "Agent Architecture", "--width", "1200", "--height", "900")
@@ -105,7 +111,13 @@ class CoreSkeletonAndIntakeTests(unittest.TestCase):
 
             working_svg = proj / "slides" / "p01.svg"
             self.assertTrue(working_svg.is_file())
-            self.assertIn("Agent Architecture", working_svg.read_text(encoding="utf-8"))
+            svg_text = working_svg.read_text(encoding="utf-8")
+            self.assertIn("Agent Architecture", svg_text)
+            self.assertNotIn('id="page_num"', svg_text, "Minimal starter SVG must not inject hardcoded page_num chrome")
+            self.assertNotIn('data-role="chrome"', svg_text, "Minimal starter SVG must not inject placeholder chrome")
+            check_rep = check_svg.validate_file(working_svg)
+            self.assertEqual(check_rep["status"], "pass", check_rep["issues"])
+            self.assertEqual(check_rep["issues"], [], f"Starter SVG should have zero check warnings/errors: {check_rep['issues']}")
             self.assertTrue((proj / "_internal" / "store" / "head.json").is_file())
             self.assertTrue((proj / "_internal" / "store" / "revisions").is_dir())
 
@@ -125,21 +137,55 @@ class CoreSkeletonAndIntakeTests(unittest.TestCase):
             self.assertIn("data-review-page=\"p01\"", get_data["inline_svg"])
             self.assertIn("Agent Architecture", get_data["inline_svg"])
 
-    def test_multi_section_markdown_and_image_folder_intake(self):
+    def test_declarative_pages_json_and_image_folder_intake(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            md = root / "deck.md"
-            md.write_text(
-                "# 季度复盘\n\n## 核心结论\n\n增长 42%。\n\n## 下一步行动\n\n聚焦高复购渠道。\n",
+            pages_json = root / "pages.json"
+            pages_json.write_text(
+                json.dumps(
+                    {
+                        "project": "季度复盘",
+                        "pages": [
+                            {
+                                "title": "核心结论",
+                                "content": "增长 42%。\n01 / 02",
+                                "source_assets": ["asset_001", "chart_hero"],
+                            },
+                            {
+                                "title": "下一步行动",
+                                "content": "聚焦高复购渠道。",
+                                "source_assets": [],
+                            },
+                        ],
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
                 encoding="utf-8",
             )
-            proj_md = root / "proj-md"
-            res = _run_cli("init", str(proj_md), "--source", str(md))
-            self.assertEqual(res.returncode, 0, res.stderr)
+            proj_json = root / "proj-json"
+            res = _run_cli("init", str(proj_json), "--source", str(pages_json))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             data = json.loads(res.stdout)
+            self.assertEqual(data["input_kind"], "page-content-json")
             self.assertEqual(data["order"], ["p01", "p02"])
-            self.assertTrue((proj_md / "slides" / "p01.svg").is_file())
-            self.assertTrue((proj_md / "slides" / "p02.svg").is_file())
+            self.assertTrue((proj_json / "slides" / "p01.svg").is_file())
+            self.assertTrue((proj_json / "slides" / "p02.svg").is_file())
+            pc_doc = json.loads((proj_json / "_internal" / "content" / "page_content.json").read_text(encoding="utf-8"))
+            self.assertEqual(pc_doc["pages"][0]["content"], "增长 42%。\n01 / 02")
+            self.assertEqual(pc_doc["pages"][0]["source_assets"], ["asset_001", "chart_hero"])
+            st_json = json.loads(_run_cli("state", str(proj_json)).stdout)
+            self.assertEqual(st_json["pages"]["p01"]["input"]["source_assets"], ["asset_001", "chart_hero"])
+            self.assertEqual(st_json["pages"]["p01"]["baseline_assets"], ["asset_001", "chart_hero"])
+
+            bad_assets_json = root / "bad_assets.json"
+            bad_assets_json.write_text(
+                json.dumps({"project": "Bad", "pages": [{"title": "P1", "source_assets": "asset_001"}]}),
+                encoding="utf-8",
+            )
+            res_bad_assets = _run_cli("init", str(root / "proj-bad-assets"), "--source", str(bad_assets_json))
+            self.assertNotEqual(res_bad_assets.returncode, 0)
+            self.assertEqual(json.loads(res_bad_assets.stdout)["code"], "invalid_source")
 
             img_dir = root / "imgs"
             img_dir.mkdir()
@@ -153,29 +199,92 @@ class CoreSkeletonAndIntakeTests(unittest.TestCase):
             sa = json.loads((proj_img / "_internal" / "source" / "source_assets.json").read_text(encoding="utf-8"))
             self.assertEqual(sa["image_count"], 2)
 
-    def test_markdown_code_masking_path_containment_and_root_relative_docx_images(self):
+    def test_strict_intake_rejects_unstructured_markdown_and_docx_and_enforces_bypage_containment(self):
         import zipfile
+
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        import intake
+
+        # 1) Heuristic Markdown splitters and built-in DOCX OOXML parsers are completely removed
+        for retired_attr in (
+            "_parse_plain_markdown",
+            "_normalize_docx",
+            "_resolve_docx_package_member",
+            "_find_docx_blip_alt",
+            "W_NS",
+            "A_NS",
+            "R_NS",
+            "PR_NS",
+            "WP_NS",
+        ):
+            self.assertFalse(hasattr(intake, retired_attr), f"Retired intake helper still present: {retired_attr}")
 
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
+
+            # 2) Unstructured Markdown (plain headings or non-by-page frontmatter) fails with structured StoreError
+            plain_md = root / "notes.md"
+            plain_md.write_text("# 会议纪要\n\n## 议题一\n\n自由文本。\n\n## 议题二\n\n更多文本。\n", encoding="utf-8")
+            proj_plain = root / "proj-plain-md"
+            res_plain = _run_cli("init", str(proj_plain), "--source", str(plain_md))
+            self.assertNotEqual(res_plain.returncode, 0, "Plain unstructured Markdown must be rejected")
+            plain_out = json.loads(res_plain.stdout)
+            self.assertFalse(plain_out["ok"])
+            self.assertEqual(plain_out["code"], "unsupported_source")
+            self.assertIn("pages.json", plain_out["error"])
+            self.assertIn("planners-doc/2", plain_out["error"])
+            self.assertFalse(proj_plain.exists())
+
+            wrong_doc_md = root / "storyline.md"
+            wrong_doc_md.write_text(
+                "---\ncontract: planners-doc/2\ndoc: storyline\nproject: Demo\n---\n\n## P1\n\nBody\n",
+                encoding="utf-8",
+            )
+            proj_wrong_doc = root / "proj-wrong-doc"
+            res_wrong_doc = _run_cli("init", str(proj_wrong_doc), "--source", str(wrong_doc_md))
+            self.assertNotEqual(res_wrong_doc.returncode, 0)
+            wrong_out = json.loads(res_wrong_doc.stdout)
+            self.assertEqual(wrong_out["code"], "unsupported_source")
+            self.assertIn("pages.json", wrong_out["error"])
+            self.assertFalse(proj_wrong_doc.exists())
+
+            # 3) .docx fails loudly guiding caller to /docx + pages.json
+            docx_path = root / "brief.docx"
+            with zipfile.ZipFile(docx_path, "w") as zf:
+                zf.writestr("word/document.xml", "<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'><w:body/></w:document>")
+            proj_docx = root / "proj-docx"
+            res_docx = _run_cli("init", str(proj_docx), "--source", str(docx_path))
+            self.assertNotEqual(res_docx.returncode, 0, "DOCX must be rejected by strict intake")
+            docx_out = json.loads(res_docx.stdout)
+            self.assertFalse(docx_out["ok"])
+            self.assertEqual(docx_out["code"], "unsupported_source")
+            self.assertIn("/docx", docx_out["error"])
+            self.assertIn("pages.json", docx_out["error"])
+            self.assertFalse(proj_docx.exists())
+
+            # 4) Governed by-page.md preserves code-block/inline-code masking and enforces image path containment
             outside_png = root / "outside_secret.png"
             outside_png.write_bytes(_png_bytes(48, 48, (0xEE, 0x11, 0x22)))
 
             doc_dir = root / "docs"
             assets_dir = doc_dir / "assets"
             assets_dir.mkdir(parents=True)
-            real_png = assets_dir / "valid_chart.png"
+            real_png = assets_dir / "valid chart.png"
             real_png_bytes = _png_bytes(64, 36, (0x11, 0x88, 0xCC))
             real_png.write_bytes(real_png_bytes)
 
-            # 1) Markdown with frontmatter, backtick/tilde fences, and single/multi-backtick inline code image syntax
-            md_code = doc_dir / "guide.md"
-            md_code.write_text(
+            bypage_code = doc_dir / "by-page.md"
+            bypage_code.write_text(
                 "---\n"
-                "title: Intake Guide\n"
-                "example: \"![fm_ghost](missing_fm.png)\"\n"
+                "contract: planners-doc/2\n"
+                "doc: by-page\n"
+                "project: CodeMasking\n"
+                'example: "![fm_ghost](missing_fm.png)"\n'
                 "---\n\n"
-                "# Markdown 导入规范\n\n"
+                "# 一、规范\n\n"
+                "## Markdown 导入规范\n\n"
+                "### 正文\n\n"
                 "行内代码示例 `![alt](demo.png)` 以及双反引号 ``![alt2](../outside_secret.png)`` 均原样保留。\n\n"
                 "```markdown\n"
                 "![fenced_demo](demo_in_fence.png)\n"
@@ -183,22 +292,20 @@ class CoreSkeletonAndIntakeTests(unittest.TestCase):
                 "~~~\n"
                 "![tilde_demo](/nonexistent/tilde.png)\n"
                 "~~~\n\n"
-                "![真实图表](assets/valid_chart.png)\n",
+                "![真实图表](<assets/valid chart.png>)\n",
                 encoding="utf-8",
             )
-            proj_code = root / "proj-md-code"
-            res_code = _run_cli("init", str(proj_code), "--source", str(md_code))
-            self.assertEqual(res_code.returncode, 0, res_code.stdout + res_code.stderr)
-            sa_code = json.loads((proj_code / "_internal" / "source" / "source_assets.json").read_text(encoding="utf-8"))
-            self.assertEqual(sa_code["image_count"], 1)
-            self.assertEqual(sa_code["assets"][0]["sha256"], _sha256_bytes(real_png_bytes))
-            norm_md = (proj_code / "_internal" / "source" / "source.md").read_text(encoding="utf-8")
-            self.assertIn("`![alt](demo.png)`", norm_md)
-            self.assertIn("![fenced_demo](demo_in_fence.png)", norm_md)
-            starter_svg = (proj_code / "slides" / "p01.svg").read_text(encoding="utf-8")
-            self.assertIn("![alt](demo.png)", starter_svg)
+            staging_root = root / "norm-stage"
+            source_root = staging_root / "_internal" / "source"
+            source_root.mkdir(parents=True)
+            writer = intake.AssetWriter(staging_root, source_root)
+            normalized = intake._normalize_markdown(bypage_code, writer)
+            self.assertEqual(len(writer.assets), 1)
+            self.assertEqual(writer.assets[0]["sha256"], _sha256_bytes(real_png_bytes))
+            self.assertIn("`![alt](demo.png)`", normalized)
+            self.assertIn("![fenced_demo](demo_in_fence.png)", normalized)
 
-            # 2) External image paths escaping source document directory must be hard-rejected
+            # Escaping image paths in governed markdown normalization are hard-rejected
             escape_cases = [
                 ("rel_parent", "![escape](../outside_secret.png)"),
                 ("abs_path", f"![abs]({outside_png})"),
@@ -210,62 +317,14 @@ class CoreSkeletonAndIntakeTests(unittest.TestCase):
                 escape_cases.append(("symlink_escape", "![sym](assets/link_outside.png)"))
             except OSError:
                 pass
-
-            for idx, (label, img_tag) in enumerate(escape_cases):
+            for label, img_tag in escape_cases:
                 bad_md = doc_dir / f"bad_{label}.md"
-                bad_md.write_text(f"# Escape {label}\n\n{img_tag}\n", encoding="utf-8")
-                bad_proj = root / f"proj-escape-{idx}"
-                res_bad = _run_cli("init", str(bad_proj), "--source", str(bad_md))
-                self.assertNotEqual(res_bad.returncode, 0, f"{label} should be rejected")
-                self.assertFalse(json.loads(res_bad.stdout)["ok"])
-                self.assertFalse(bad_proj.exists())
-
-            # 3) DOCX with root-relative (/word/media/...) and relative (media/...) targets extracts 100% of images
-            docx_path = root / "office_suite.docx"
-            img1_bytes = _png_bytes(120, 80, (0x22, 0x55, 0x99))
-            img2_bytes = _png_bytes(90, 90, (0x99, 0x44, 0x22))
-            rels_xml = (
-                '<?xml version="1.0" encoding="UTF-8"?>'
-                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="/word/media/image1.png"/>'
-                '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image2.png"/>'
-                '</Relationships>'
-            )
-            doc_xml = (
-                '<?xml version="1.0" encoding="UTF-8"?>'
-                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
-                'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
-                'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
-                'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
-                '<w:body>'
-                '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>办公套件导入测试</w:t></w:r></w:p>'
-                '<w:p><w:r><w:drawing><wp:docPr id="1" name="RootRel" descr="根相对配图"/>'
-                '<a:graphic><a:graphicData><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
-                '<pic:blipFill><a:blip r:embed="rId1"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>'
-                '</w:drawing></w:r></w:p>'
-                '<w:p><w:r><w:drawing><wp:docPr id="2" name="Rel" descr="标准相对配图"/>'
-                '<a:graphic><a:graphicData><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
-                '<pic:blipFill><a:blip r:embed="rId2"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>'
-                '</w:drawing></w:r></w:p>'
-                '</w:body></w:document>'
-            )
-            with zipfile.ZipFile(docx_path, "w") as zf:
-                zf.writestr("word/_rels/document.xml.rels", rels_xml)
-                zf.writestr("word/document.xml", doc_xml)
-                zf.writestr("word/media/image1.png", img1_bytes)
-                zf.writestr("word/media/image2.png", img2_bytes)
-
-            proj_docx = root / "proj-docx"
-            res_docx = _run_cli("init", str(proj_docx), "--source", str(docx_path))
-            self.assertEqual(res_docx.returncode, 0, res_docx.stdout + res_docx.stderr)
-            sa_docx = json.loads((proj_docx / "_internal" / "source" / "source_assets.json").read_text(encoding="utf-8"))
-            self.assertEqual(sa_docx["image_count"], 2)
-            extracted_shas = [a["sha256"] for a in sa_docx["assets"]]
-            self.assertEqual(extracted_shas, [_sha256_bytes(img1_bytes), _sha256_bytes(img2_bytes)])
-            extracted_alts = [a["alt"] for a in sa_docx["assets"]]
-            self.assertEqual(extracted_alts, ["根相对配图", "标准相对配图"])
-            pc_docx = json.loads((proj_docx / "_internal" / "content" / "page_content.json").read_text(encoding="utf-8"))
-            self.assertEqual(pc_docx["pages"][0]["source_assets"], ["asset_001", "asset_002"])
+                bad_md.write_text(
+                    f"---\ncontract: planners-doc/2\ndoc: by-page\nproject: Esc\n---\n\n## Esc\n\n### 正文\n\n{img_tag}\n",
+                    encoding="utf-8",
+                )
+                with self.assertRaises(ValueError, msg=f"{label} should be rejected"):
+                    intake._normalize_markdown(bad_md, intake.AssetWriter(staging_root, source_root))
 
 
 def _write_valid_bypage_bundle(planners_dir):
@@ -515,6 +574,15 @@ class BypageIntakeGateTests(unittest.TestCase):
         import intake
         from lib import doc_assets
 
+        self.assertFalse(
+            hasattr(doc_assets, "_strip_frontmatter_and_code_blocks"),
+            "Dead _strip_frontmatter_and_code_blocks helper must be removed from doc_assets.py",
+        )
+        spaced_refs = doc_assets.extract_image_refs(
+            '---\ntitle: Test\n---\n\n![带空格图表](<assets/my chart 2026.png> "带空格说明")\n'
+        )
+        self.assertEqual(spaced_refs, [{"alt": "带空格图表", "path": "assets/my chart 2026.png"}])
+
         real_resolve_module = intake.resolve_module
 
         def without_planners_note(name, **kwargs):
@@ -533,18 +601,38 @@ class BypageIntakeGateTests(unittest.TestCase):
                 self.assertTrue(out["upstream"]["assets_manifest"]["present"])
                 self.assertEqual(out["upstream"]["assets_manifest"]["asset_count"], 1)
 
-                # 2) Markdown fences, N-backtick inline code, and <...> URLs match planners-note parser
+                # 2) Markdown fences, N-backtick inline code, and <...> URLs (including spaces) match planners-note parser
+                spaced_img = bundle["by_page"].parent / "assets" / "evidence chart 2026.png"
+                spaced_bytes = _png_bytes(48, 24, (0x12, 0x34, 0x56))
+                spaced_img.write_bytes(spaced_bytes)
+                spaced_manifest = json.loads(bundle["assets_manifest_path"].read_text(encoding="utf-8"))
+                spaced_manifest["assets"] = [
+                    {
+                        "path": "assets/evidence chart 2026.png",
+                        "kind": "bitmap",
+                        "sha256": _sha256_bytes(spaced_bytes),
+                        "bytes": len(spaced_bytes),
+                        "anchors": [],
+                        "alt": "带空格证据图",
+                    }
+                ]
                 fenced_md = bundle["by_page_text"].replace(
                     "![证据图](assets/evidence.png)",
                     "```md\n![fenced](assets/ghost1.png)\n```\n\n"
                     "~~~\n![tilde](assets/ghost2.png)\n~~~\n\n"
                     "示例 `![inline1](assets/ghost3.png)` 与 ``![inline2](assets/ghost4.png)``。\n\n"
-                    "![证据图](<assets/evidence.png> \"证据\")",
+                    "![带空格证据图](<assets/evidence chart 2026.png> \"带空格证据\")",
                 )
+                orig_manifest_text = bundle["assets_manifest_path"].read_text(encoding="utf-8")
                 bundle["by_page"].write_text(fenced_md, encoding="utf-8")
+                bundle["assets_manifest_path"].write_text(
+                    json.dumps(spaced_manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
                 fenced_res = intake.validate_sibling_assets_manifest(bundle["by_page"], required=True)
                 self.assertTrue(fenced_res["present"])
                 self.assertEqual(fenced_res["asset_count"], 1)
+                spaced_img.unlink()
+                bundle["assets_manifest_path"].write_text(orig_manifest_text, encoding="utf-8")
 
                 # Restore clean markdown & audit for fault-injection cases
                 bundle["by_page"].write_text(bundle["by_page_text"], encoding="utf-8")
@@ -634,6 +722,190 @@ class BypageIntakeGateTests(unittest.TestCase):
                     intake.validate_sibling_assets_manifest(bundle["by_page"], required=True)
                 self.assertIn("asset_hash_mismatch", str(ctx_node.exception))
 
+    def test_sync_upstream_reconciles_removed_pages_cleanly_while_preserving_revision_history(self):
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        from lib.common import node_binary
+        from lib.planners_modules import module_script
+
+        fact_check_cli = module_script("planners-fact-check", "scripts/fact-check.mjs")
+        node = node_binary()
+
+        def _refresh_audit_and_assets(planners_dir, by_page_text, assets_entries):
+            by_page = planners_dir / "by-page.md"
+            by_page.write_text(by_page_text, encoding="utf-8")
+            assets_manifest = {
+                "contract": "doc-assets/1",
+                "doc": "by-page.md",
+                "assets": assets_entries,
+            }
+            (planners_dir / "by-page.assets.json").write_text(
+                json.dumps(assets_manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            source_index_path = planners_dir / "source-index.json"
+            source_index = json.loads(source_index_path.read_text(encoding="utf-8"))
+            surface_path = planners_dir / "surface.json"
+            surf_proc = subprocess.run(
+                [node, str(fact_check_cli), "surface", str(by_page), "--source-index", str(source_index_path), "--out", str(surface_path)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(surf_proc.returncode, 0, surf_proc.stdout + surf_proc.stderr)
+            surface_doc = json.loads(surface_path.read_text(encoding="utf-8"))
+            suspects = [
+                {
+                    "id": u["id"],
+                    "surface_id": u["id"],
+                    "surface": str(u["surface"]),
+                    "kind": "unsourced",
+                    "class": "non_factual",
+                    "verdict": "correct",
+                    "decided_by": "agent",
+                    "note": "测试夹具结构编号",
+                }
+                for u in (surface_doc.get("unmatched_in_sources") or [])
+            ]
+            audit_payload = {
+                "contract_version": "fact-audit/1.1.0",
+                "artifact": {"path": "by-page.md", "sha256": _sha256_bytes(by_page_text.encode("utf-8"))},
+                "surface": {
+                    "path": "surface.json",
+                    "sha256": surface_doc["surface_sha256"],
+                    "unmatched_count": len(surface_doc.get("unmatched_in_sources") or []),
+                },
+                "source_index": {
+                    "path": "source-index.json",
+                    "index_sha256": source_index["index_sha256"],
+                    "read_at": "2026-12-14",
+                },
+                "checker": "test-checker",
+                "checked_at": "2026-12-14",
+                "blind_spots": [],
+                "suspects": suspects,
+            }
+            (planners_dir / "fact-audit.json").write_text(
+                json.dumps(audit_payload, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            planners_dir = root / ".planners"
+            bundle = _write_valid_bypage_bundle(planners_dir)
+
+            img1_bytes = bundle["img_path"].read_bytes()
+            img3_bytes = _png_bytes(44, 22, (0xAA, 0x33, 0x44))
+            img3_path = planners_dir / "assets" / "extra.png"
+            img3_path.write_bytes(img3_bytes)
+            asset1 = {
+                "path": "assets/evidence.png",
+                "kind": "bitmap",
+                "sha256": _sha256_bytes(img1_bytes),
+                "bytes": len(img1_bytes),
+                "anchors": [],
+                "alt": "证据图",
+            }
+            asset3 = {
+                "path": "assets/extra.png",
+                "kind": "bitmap",
+                "sha256": _sha256_bytes(img3_bytes),
+                "bytes": len(img3_bytes),
+                "anchors": [],
+                "alt": "第三页配图",
+            }
+
+            three_page_md = (
+                "---\ncontract: planners-doc/2\ndoc: by-page\nproject: SyncRemoval\n---\n\n"
+                "# 一、结论\n\n"
+                "## 第一页核心结论\n\n### 正文\n\n调研样本 120 人中 78 人愿意复购，占比 65%。\n\n![证据图](assets/evidence.png)\n\n"
+                "## 第二页增长路径\n\n### 正文\n\n聚焦高复购渠道。\n\n"
+                "## 第三页待删附录\n\n### 正文\n\n此页后续将从上游移除。\n\n![第三页配图](assets/extra.png)\n"
+            )
+            _refresh_audit_and_assets(planners_dir, three_page_md, [asset1, asset3])
+
+            proj = root / "proj-sync-removal"
+            init_res = _run_cli("init", str(proj), "--source", str(bundle["by_page"]))
+            self.assertEqual(init_res.returncode, 0, init_res.stdout + init_res.stderr)
+            st0 = json.loads(_run_cli("state", str(proj)).stdout)
+            self.assertEqual(st0["order"], ["p01", "p02", "p03"])
+            p03_rev = st0["pages"]["p03"]["revision"]
+            p03_rev_dir = proj / "_internal" / "store" / "revisions" / p03_rev
+            self.assertTrue((p03_rev_dir / "page.svg").is_file())
+
+            # Simulate cached preview PNG and a pending feedback task targeting p03
+            p03_png = proj / "_internal" / "preview" / "pages" / "p03.png"
+            p03_png.parent.mkdir(parents=True, exist_ok=True)
+            p03_png.write_bytes(_png_bytes(16, 16))
+            fb_res, fb_data = _run_store(
+                proj,
+                {
+                    "op": "feedback",
+                    "operation_id": "op_fb_p03_before_removal",
+                    "scope": "page",
+                    "pages": {"p03": {"revision": p03_rev, "feedback": "Polish p03"}},
+                },
+                browser=True,
+            )
+            self.assertEqual(fb_res.returncode, 0, fb_res.stderr)
+            task_id = fb_data["task_id"]
+
+            # 1) Revise upstream by-page.md to remove page 3 (2 pages remain)
+            two_page_md = (
+                "---\ncontract: planners-doc/2\ndoc: by-page\nproject: SyncRemoval\n---\n\n"
+                "# 一、结论\n\n"
+                "## 第一页核心结论\n\n### 正文\n\n调研样本 120 人中 78 人愿意复购，占比 65%。\n\n![证据图](assets/evidence.png)\n\n"
+                "## 第二页增长路径\n\n### 正文\n\n聚焦高复购渠道并精简页数。\n"
+            )
+            _refresh_audit_and_assets(planners_dir, two_page_md, [asset1])
+
+            sync_res = _run_cli("sync-upstream", str(proj))
+            self.assertEqual(sync_res.returncode, 0, sync_res.stdout + sync_res.stderr)
+            sync_out = json.loads(sync_res.stdout)
+            self.assertTrue(sync_out["ok"])
+            self.assertEqual(sync_out["synced_pages"], ["p01", "p02"])
+            self.assertEqual(sync_out["removed_pages"], ["p03"])
+            self.assertEqual(sync_out["order"], ["p01", "p02"])
+
+            head_after = json.loads((proj / "_internal" / "store" / "head.json").read_text(encoding="utf-8"))
+            manifest_after = json.loads((proj / "_internal" / "manifest.json").read_text(encoding="utf-8"))
+            pc_after = json.loads((proj / "_internal" / "content" / "page_content.json").read_text(encoding="utf-8"))
+
+            self.assertEqual(head_after["order"], ["p01", "p02"])
+            self.assertEqual(sorted(head_after["pages"].keys()), ["p01", "p02"])
+            self.assertIn("p03", head_after.get("deleted_pages") or {})
+            self.assertEqual(manifest_after["pages"], ["p01", "p02"])
+            self.assertEqual([p["page_key"] for p in pc_after["pages"]], ["p01", "p02"])
+            self.assertFalse((proj / "slides" / "p03.svg").exists(), "Stale working slides/p03.svg must be removed")
+            self.assertFalse(p03_png.exists(), "Stale preview PNG for removed page must be removed")
+            self.assertTrue((p03_rev_dir / "page.svg").is_file(), "Revision history in store must remain intact")
+            self.assertTrue((p03_rev_dir / "revision.json").is_file())
+            self.assertEqual(head_after["tasks"][task_id]["status"], "cancelled")
+            self.assertIn("p03", head_after["tasks"][task_id].get("removed_pages") or {})
+
+            # Clean state & lint-only check succeed on the 2-page project
+            st1 = json.loads(_run_cli("state", str(proj)).stdout)
+            self.assertTrue(st1["ok"])
+            self.assertEqual(st1["order"], ["p01", "p02"])
+
+            # 2) Re-adding a 3rd page in a subsequent upstream revision cleanly restores p03
+            restored_three_md = two_page_md + "\n## 第三页新增结论\n\n### 正文\n\n重新纳入第三页。\n"
+            _refresh_audit_and_assets(planners_dir, restored_three_md, [asset1])
+            sync2 = _run_cli("sync-upstream", str(proj))
+            self.assertEqual(sync2.returncode, 0, sync2.stdout + sync2.stderr)
+            sync2_out = json.loads(sync2.stdout)
+            self.assertEqual(sync2_out["order"], ["p01", "p02", "p03"])
+            self.assertEqual(sync2_out["removed_pages"], [])
+            self.assertTrue((proj / "slides" / "p03.svg").is_file())
+            head_readded = json.loads((proj / "_internal" / "store" / "head.json").read_text(encoding="utf-8"))
+            self.assertNotIn("p03", head_readded.get("deleted_pages") or {})
+            # Subsequent metadata sync (reorder) must not accidentally unlink re-added slides/p03.svg
+            reord_res, _ = _run_store(
+                proj,
+                {"op": "reorder", "operation_id": "op_reord_after_readd", "order": ["p03", "p01", "p02"], "base_order": ["p01", "p02", "p03"]},
+                browser=True,
+            )
+            self.assertEqual(reord_res.returncode, 0, reord_res.stderr)
+            self.assertTrue((proj / "slides" / "p03.svg").is_file())
+
 
 class TextGuardTests(unittest.TestCase):
     def test_text_guard_protects_human_edits_deletions_baseline_and_exempts_only_chrome_axis_tick(self):
@@ -682,17 +954,17 @@ class TextGuardTests(unittest.TestCase):
             wrapped_svg = (
                 '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
                 '  <rect id="bg" data-workbench-id="bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
-                '  <text id="title" data-workbench-id="title" x="120" y="180" font-size="44">\n'
+                '  <text id="title" data-workbench-id="title" x="120" y="180" font-family="PingFang SC" font-size="44" fill="#111827">\n'
                 '    <tspan x="120" dy="0">复购率达到</tspan>\n'
                 '    <tspan x="120" dy="54">65%（已定稿）</tspan>\n'
                 '  </text>\n'
                 '  <g data-slot-id="s_chart" data-slot-engine="chart">\n'
-                '    <text id="tick_0" data-workbench-id="tick_0" data-role="axis-tick" x="100" y="900">0%</text>\n'
-                '    <text id="tick_100" data-workbench-id="tick_100" data-role="axis-tick" x="500" y="900">100%</text>\n'
-                '    <text id="chart_lbl" data-workbench-id="chart_lbl" x="300" y="700">占比 65%</text>\n'
+                '    <text id="tick_0" data-workbench-id="tick_0" data-role="axis-tick" x="100" y="900" font-family="PingFang SC" font-size="14" fill="#64748B">0%</text>\n'
+                '    <text id="tick_100" data-workbench-id="tick_100" data-role="axis-tick" x="500" y="900" font-family="PingFang SC" font-size="14" fill="#64748B">100%</text>\n'
+                '    <text id="chart_lbl" data-workbench-id="chart_lbl" x="300" y="700" font-family="PingFang SC" font-size="20" fill="#111827">占比 65%</text>\n'
                 '  </g>\n'
-                '  <text id="body" data-workbench-id="body" x="120" y="340" font-size="24">调研样本 120 人中 78 人愿意复购，占比 65%。</text>\n'
-                '  <text id="page_num" data-workbench-id="page_num" data-role="chrome" x="1840" y="1040">P01 / 01</text>\n'
+                '  <text id="body" data-workbench-id="body" x="120" y="340" font-family="PingFang SC" font-size="24" fill="#1F2937">调研样本 120 人中 78 人愿意复购，占比 65%。</text>\n'
+                '  <text id="page_num" data-workbench-id="page_num" data-role="chrome" x="1840" y="1040" font-family="PingFang SC" font-size="16" fill="#64748B">P01 / 01</text>\n'
                 '</svg>\n'
             )
             working.write_text(wrapped_svg, encoding="utf-8")
@@ -700,16 +972,45 @@ class TextGuardTests(unittest.TestCase):
             self.assertEqual(res_wrap.returncode, 0, res_wrap.stdout + res_wrap.stderr)
             rev3 = json.loads(res_wrap.stdout)["revision"]
 
-            # 3) Chart data labels & diagram node text are NOT exempted!
-            # Model drops chart_lbl ("占比 65%") or adds unconfirmed diagram text -> BLOCKED
+            # 3) Asymmetric Text Guard (ADR-0011):
+            # 3a) Purely additive non-exempt text (chart/diagram label) does NOT block commit,
+            #     and surfaces transparently in added_text + check COPY_ADDED_TEXT warning.
             working.write_text(
                 wrapped_svg.replace("占比 65%</text>", "占比 99%</text>")
-                .replace("</svg>", '  <g data-slot-id="d1" data-slot-engine="diagram"><text id="n1">未确认节点</text></g>\n</svg>'),
+                .replace("</svg>", '  <g data-slot-id="d1" data-slot-engine="diagram"><text id="n1" data-workbench-id="n1" x="600" y="500" font-family="PingFang SC" font-size="20" fill="#111827">触发路径</text></g>\n</svg>'),
                 encoding="utf-8",
             )
-            res_unconfirmed = _run_cli("commit", "--root", str(proj), "--page", "p01")
-            self.assertNotEqual(res_unconfirmed.returncode, 0)
-            self.assertEqual(json.loads(res_unconfirmed.stdout)["code"], "text_guard_violation")
+            res_additive = _run_cli("commit", "--root", str(proj), "--page", "p01")
+            self.assertEqual(res_additive.returncode, 0, res_additive.stdout + res_additive.stderr)
+            add_out = json.loads(res_additive.stdout)
+            added_texts = [item["text"] for item in add_out.get("added_text", [])]
+            self.assertIn("占比 99%", added_texts)
+            self.assertIn("触发路径", added_texts)
+
+            chk_add = _run_cli("check", str(proj), "--pages", "p01", "--lint-only")
+            self.assertEqual(chk_add.returncode, 0, chk_add.stdout + chk_add.stderr)
+            chk_add_out = json.loads(chk_add.stdout)
+            p1_audit = chk_add_out["pages"][0]["copy_audit"]
+            self.assertEqual(p1_audit["status"], "warning")
+            self.assertIn("COPY_ADDED_TEXT", [i["code"] for i in p1_audit["issues"]])
+            self.assertIn("触发路径", [item["text"] for item in p1_audit["added_text"]])
+
+            # 3b) Mutating or omitting any confirmed baseline clause MUST hard-block commit
+            working.write_text(
+                wrapped_svg.replace("调研样本 120 人中 78 人愿意复购，占比 65%。", "调研样本 120 人中 78 人愿意复购，占比 99%。"),
+                encoding="utf-8",
+            )
+            res_mutated = _run_cli("commit", "--root", str(proj), "--page", "p01")
+            self.assertNotEqual(res_mutated.returncode, 0)
+            mut_out = json.loads(res_mutated.stdout)
+            self.assertEqual(mut_out["code"], "text_guard_violation")
+            self.assertIn("baseline_copy_missing", [v["kind"] for v in mut_out["violations"]])
+
+            # Restore wrapped_svg cleanly before deletion test
+            working.write_text(wrapped_svg, encoding="utf-8")
+            res_restore_wrap = _run_cli("commit", "--root", str(proj), "--page", "p01")
+            self.assertEqual(res_restore_wrap.returncode, 0, res_restore_wrap.stdout + res_restore_wrap.stderr)
+            rev3 = json.loads(res_restore_wrap.stdout)["revision"]
 
             # 4) Explicit deletion in browser cannot be resurrected by model
             res_del_el, del_el_data = _run_store(
@@ -758,9 +1059,9 @@ class TextGuardTests(unittest.TestCase):
             authorized_svg = (
                 '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
                 '  <rect id="bg" data-workbench-id="bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
-                '  <text id="title" data-workbench-id="title" x="120" y="180" font-size="44">复购率 65%</text>\n'
-                '  <text id="body" data-workbench-id="body" x="120" y="340" font-size="24">调研样本 120 人中 78 人愿意复购，占比 65%。</text>\n'
-                '  <text id="page_num" data-workbench-id="page_num" data-role="chrome" x="1840" y="1040">P01 / 01</text>\n'
+                '  <text id="title" data-workbench-id="title" x="120" y="180" font-family="PingFang SC" font-size="44" fill="#111827">复购率 65%</text>\n'
+                '  <text id="body" data-workbench-id="body" x="120" y="340" font-family="PingFang SC" font-size="24" fill="#1F2937">调研样本 120 人中 78 人愿意复购，占比 65%。</text>\n'
+                '  <text id="page_num" data-workbench-id="page_num" data-role="chrome" x="1840" y="1040" font-family="PingFang SC" font-size="16" fill="#64748B">P01 / 01</text>\n'
                 '</svg>\n'
             )
             working.write_text(authorized_svg, encoding="utf-8")
@@ -781,18 +1082,36 @@ class TextGuardTests(unittest.TestCase):
             self.assertEqual(res_resolve.returncode, 0, res_resolve.stdout + res_resolve.stderr)
             self.assertEqual(json.loads(res_resolve.stdout)["status"], "resolved")
 
-    def test_human_copy_sync_prefers_exact_line_over_earlier_substring_match(self):
+            # Raw page_content.json baseline was NEVER mutated by browser edits or authorized rewrites,
+            # yet subsequent lint check stays green via human_text_ledger overlay
+            pc_final = json.loads((proj / "_internal" / "content" / "page_content.json").read_text(encoding="utf-8"))
+            self.assertEqual(pc_final["pages"][0]["title"], "复购率达到 65%")
+            chk_post_rw = _run_cli("check", str(proj), "--pages", "p01", "--lint-only")
+            self.assertEqual(chk_post_rw.returncode, 0, chk_post_rw.stdout + chk_post_rw.stderr)
+            self.assertEqual(json.loads(chk_post_rw.stdout)["pages"][0]["copy_audit"]["status"], "matched")
+
+    def test_browser_edits_overlay_ledger_without_mutating_baseline_and_catches_silent_typo_fix(self):
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        import board_store
+        from lib import guards
+
+        self.assertFalse(hasattr(board_store, "sync_human_copy"))
+        self.assertFalse(hasattr(guards, "norm_space"))
+
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             pc = root / "page_content.json"
+            orig_title = "亚朵深睡体验"
+            orig_content = "传播表达与产品设计都从同一生活理念自然延展。\n产品设计\n提升团队效律 30%。"
             pc.write_text(
                 json.dumps(
                     {
                         "pages": [
                             {
                                 "page_key": "p01",
-                                "title": "亚朵深睡体验",
-                                "content": "传播表达与产品设计都从同一生活理念自然延展。\n产品设计\n做免被套深睡被。",
+                                "title": orig_title,
+                                "content": orig_content,
                                 "copy_confirmed": True,
                             }
                         ]
@@ -801,75 +1120,69 @@ class TextGuardTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            proj = root / "proj-sync-exact"
+            proj = root / "proj-ledger-overlay"
             self.assertEqual(_run_cli("init", str(proj), "--source", str(pc), "--copy-confirmed").returncode, 0)
 
             working = proj / "slides" / "p01.svg"
-            working.write_text(
+            base_svg = (
                 '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
                 '  <rect id="bg" data-workbench-id="bg" x="0" y="0" width="1920" height="1080" fill="#0C0D11"/>\n'
                 '  <text id="title" data-workbench-id="title" x="100" y="180" font-family="PingFang SC" font-size="48" fill="#F9FAFB">亚朵深睡体验</text>\n'
                 '  <text id="core_desc" data-workbench-id="core_desc" x="100" y="280" font-family="PingFang SC" font-size="20" fill="#CBD2DC">传播表达与产品设计都从同一生活理念自然延展。</text>\n'
                 '  <text id="h_2" data-workbench-id="h_2" x="100" y="380" font-family="PingFang SC" font-size="32" fill="#F9FAFB">产品设计</text>\n'
-                '  <text id="b_2" data-workbench-id="b_2" x="100" y="430" font-family="PingFang SC" font-size="19" fill="#CBD2DC">做免被套深睡被。</text>\n'
-                '</svg>\n',
-                encoding="utf-8",
+                '  <text id="b_2" data-workbench-id="b_2" x="100" y="430" font-family="PingFang SC" font-size="19" fill="#CBD2DC">提升团队效律 30%。</text>\n'
+                '</svg>\n'
             )
+            working.write_text(base_svg, encoding="utf-8")
             res_c0 = _run_cli("commit", "--root", str(proj), "--page", "p01")
             self.assertEqual(res_c0.returncode, 0, res_c0.stdout + res_c0.stderr)
             rev0 = json.loads(res_c0.stdout)["revision"]
+            committed_svg = working.read_text(encoding="utf-8")
 
-            # Browser human edit changes standalone short heading line "产品设计" -> "产品设计解决日常痛点"
+            # 1) Silent typo fix by model (效律 -> 效率) MUST be hard-blocked!
+            working.write_text(committed_svg.replace("效律", "效率"), encoding="utf-8")
+            res_typo = _run_cli("commit", "--root", str(proj), "--page", "p01")
+            self.assertNotEqual(res_typo.returncode, 0)
+            typo_out = json.loads(res_typo.stdout)
+            self.assertEqual(typo_out["code"], "text_guard_violation")
+            self.assertIn("baseline_copy_missing", [v["kind"] for v in typo_out["violations"]])
+            working.write_text(committed_svg, encoding="utf-8")
+
+            # 2) Browser human edit changes h_2 and title and deletes b_2 -> page_content.json stays UNMUTATED
             res_ed, ed_data = _run_store(
                 proj,
                 {
                     "op": "apply_edits",
-                    "operation_id": "op_sync_exact_1",
+                    "operation_id": "op_overlay_1",
                     "page_key": "p01",
                     "base_revision": rev0,
                     "author": "human",
-                    "edits": [{"element_id": "h_2", "kind": "text", "value": "产品设计解决日常痛点"}],
-                },
-                browser=True,
-            )
-            self.assertEqual(res_ed.returncode, 0, res_ed.stdout + res_ed.stderr)
-            self.assertTrue(ed_data["ok"], ed_data)
-
-            synced_pc = json.loads((proj / "_internal" / "content" / "page_content.json").read_text(encoding="utf-8"))
-            self.assertEqual(
-                synced_pc["pages"][0]["content"],
-                "传播表达与产品设计都从同一生活理念自然延展。\n产品设计解决日常痛点\n做免被套深睡被。",
-            )
-            chk = _run_cli("check", str(proj), "--pages", "p01", "--summary")
-            self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
-            self.assertEqual(json.loads(chk.stdout)["pages"][0]["copy_status"], "matched")
-
-            # Editing <text id="title"> updates title cleanly without polluting content
-            st_mid = json.loads(_run_cli("state", str(proj)).stdout)
-            rev_mid = st_mid["pages"]["p01"]["revision"]
-            res_t, t_data = _run_store(
-                proj,
-                {
-                    "op": "apply_edits",
-                    "operation_id": "op_sync_exact_title",
-                    "page_key": "p01",
-                    "base_revision": rev_mid,
-                    "author": "human",
                     "edits": [
+                        {"element_id": "h_2", "kind": "text", "value": "产品设计解决日常痛点"},
                         {"element_id": "title", "kind": "text", "value": "亚朵深睡新标题"},
                         {"element_id": "b_2", "kind": "delete"},
                     ],
                 },
                 browser=True,
             )
-            self.assertEqual(res_t.returncode, 0, res_t.stdout + res_t.stderr)
-            self.assertTrue(t_data["ok"])
-            synced_pc2 = json.loads((proj / "_internal" / "content" / "page_content.json").read_text(encoding="utf-8"))
-            self.assertEqual(synced_pc2["pages"][0]["title"], "亚朵深睡新标题")
-            self.assertEqual(
-                synced_pc2["pages"][0]["content"],
-                "传播表达与产品设计都从同一生活理念自然延展。\n产品设计解决日常痛点",
-            )
+            self.assertEqual(res_ed.returncode, 0, res_ed.stdout + res_ed.stderr)
+            self.assertTrue(ed_data["ok"], ed_data)
+
+            pc_after = json.loads((proj / "_internal" / "content" / "page_content.json").read_text(encoding="utf-8"))
+            self.assertEqual(pc_after["pages"][0]["title"], orig_title)
+            self.assertEqual(pc_after["pages"][0]["content"], orig_content)
+
+            # Check passes with copy_status == "matched" via ledger overlay
+            chk = _run_cli("check", str(proj), "--pages", "p01", "--summary")
+            self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+            self.assertEqual(json.loads(chk.stdout)["pages"][0]["copy_status"], "matched")
+
+            # Frozen export snapshot STILL honestly flags divergence relative to raw baseline!
+            snap_res, snap = _run_store(proj, {"op": "snapshot", "operation_id": "op_overlay_snap", "purpose": "slides"})
+            self.assertEqual(snap_res.returncode, 0, snap_res.stdout + snap_res.stderr)
+            self.assertEqual(snap["content_binding"], "changed_needs_check")
+            self.assertTrue(snap["pages"][0]["content_delta"])
+            self.assertEqual(snap["pages"][0]["fact_audit_coverage"], "upstream_baseline_only")
 
     def test_update_copy_requires_user_confirmation_and_preserves_other_human_edits(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -952,7 +1265,7 @@ class TextGuardTests(unittest.TestCase):
             self.assertTrue(good_out["ok"])
             pc_after = json.loads((proj / "_internal" / "content" / "page_content.json").read_text(encoding="utf-8"))
             self.assertEqual(pc_after["pages"][0]["title"], "新主标题")
-            self.assertEqual(pc_after["pages"][0]["content"], "新左栏\n浏览器右栏")
+            self.assertEqual(pc_after["pages"][0]["content"], "新左栏\n旧右栏")
 
             # Model tries to tamper browser-edited right_head -> still BLOCKED by Text Guard!
             working.write_text(
@@ -1051,16 +1364,29 @@ class TextGuardTests(unittest.TestCase):
             self.assertEqual(json.loads(bad_check.stdout)["code"], "text_guard_violation")
 
             audit_res = audit_copy(proj_title, pc1["pages"][0], p1_svg)
-            self.assertEqual(audit_res["status"], "warning")
+            self.assertEqual(audit_res["status"], "error")
             audit_codes = {i["code"] for i in audit_res["issues"]}
-            self.assertIn("COPY_NOT_IN_BASELINE", audit_codes)
+            self.assertIn("COPY_ADDED_TEXT", audit_codes)
             self.assertIn("COPY_MISSING_FROM_SVG", audit_codes)
+            self.assertTrue(any("擅自新增文案" in s["text"] for s in audit_res["added_text"]), audit_res)
 
-            # 2) Init from plain 2-page Markdown without --copy-confirmed, then confirm pages via bare --confirmed-by-user
-            md = root / "plain.md"
-            md.write_text("# 提案\n\n## 第一页判断\n核心留存 68%。\n\n## 第二页路径\n聚焦私域触达。\n", encoding="utf-8")
-            proj_md = root / "proj-from-md"
-            self.assertEqual(_run_cli("init", str(proj_md), "--source", str(md)).returncode, 0)
+            # 2) Init from declarative 2-page pages.json without --copy-confirmed, then confirm pages via bare --confirmed-by-user
+            pages_src = root / "plain_pages.json"
+            pages_src.write_text(
+                json.dumps(
+                    {
+                        "project": "提案",
+                        "pages": [
+                            {"title": "第一页判断", "content": "核心留存 68%。"},
+                            {"title": "第二页路径", "content": "聚焦私域触达。"},
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            proj_md = root / "proj-from-json"
+            self.assertEqual(_run_cli("init", str(proj_md), "--source", str(pages_src)).returncode, 0)
 
             res_p1 = _run_cli("update-copy", str(proj_md), "--page", "p01", "--confirmed-by-user")
             self.assertEqual(res_p1.returncode, 0, res_p1.stdout + res_p1.stderr)
@@ -1414,8 +1740,8 @@ class BrowserTransportAndCollectionTests(unittest.TestCase):
             res_res = _run_cli("resolve", str(proj_a), "--task-id", fb["task_id"], "--result", f"p01={rev}", "--note", "Done")
             self.assertEqual(res_res.returncode, 0, res_res.stdout + res_res.stderr)
 
-            # check, review, export, template apply work with --root as well as positional
-            self.assertEqual(_run_cli("template", "apply", "--root", str(proj_a), "--template-id", "soft-bento").returncode, 0)
+            # check, review, export, theme apply work with --root as well as positional
+            self.assertEqual(_run_cli("theme", "apply", "--root", str(proj_a), "--theme-id", "soft-bento").returncode, 0)
             self.assertEqual(_run_cli("check", "--root", str(proj_a), "--summary").returncode, 0)
             self.assertEqual(_run_cli("review", "--root", str(proj_a), "--surface-only").returncode, 0)
             self.assertEqual(_run_cli("export", "--root", str(proj_a), "--format", "pptx").returncode, 0)
@@ -1423,16 +1749,28 @@ class BrowserTransportAndCollectionTests(unittest.TestCase):
     def test_init_copy_confirmed_mode_and_page_content_json_intake(self):
         with tempfile.TemporaryDirectory() as raw:
             base = Path(raw)
-            md = base / "draft.md"
-            md.write_text("# Deck\n\n## 第一页标题\n核心正文保留。\n\n## 第二页标题\n第二页正文。\n", encoding="utf-8")
+            draft_json = base / "draft_pages.json"
+            draft_json.write_text(
+                json.dumps(
+                    {
+                        "project": "Deck",
+                        "pages": [
+                            {"title": "第一页标题", "content": "核心正文保留。"},
+                            {"title": "第二页标题", "content": "第二页正文。"},
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
 
-            proj_md = base / "proj-md"
-            res_md = _run_cli("init", str(proj_md), "--source", str(md), "--copy-confirmed", "--mode", "讲")
-            self.assertEqual(res_md.returncode, 0, res_md.stdout + res_md.stderr)
-            st_md = json.loads(_run_cli("state", str(proj_md)).stdout)
+            proj_cli_flags = base / "proj-cli-flags"
+            res_flags = _run_cli("init", str(proj_cli_flags), "--source", str(draft_json), "--copy-confirmed", "--mode", "讲")
+            self.assertEqual(res_flags.returncode, 0, res_flags.stdout + res_flags.stderr)
+            st_flags = json.loads(_run_cli("state", str(proj_cli_flags)).stdout)
             for key in ("p01", "p02"):
-                self.assertTrue(st_md["pages"][key]["input"]["copy_confirmed"])
-                self.assertEqual(st_md["pages"][key]["input"]["mode"], "讲")
+                self.assertTrue(st_flags["pages"][key]["input"]["copy_confirmed"])
+                self.assertEqual(st_flags["pages"][key]["input"]["mode"], "讲")
 
             pc_json = base / "page_content.json"
             pc_json.write_text(
@@ -1447,6 +1785,7 @@ class BrowserTransportAndCollectionTests(unittest.TestCase):
                                 "content": "第一行定稿正文\n01 / 01",
                                 "copy_confirmed": True,
                                 "notes": "口播备注",
+                                "source_assets": ["asset_001", "diagram_02"],
                             }
                         ],
                     },
@@ -1463,37 +1802,71 @@ class BrowserTransportAndCollectionTests(unittest.TestCase):
             p1_input = st_json["pages"]["p01"]["input"]
             self.assertTrue(p1_input["copy_confirmed"])
             self.assertEqual(p1_input["mode"], "讲")
-            self.assertEqual(p1_input["content"], "第一行定稿正文")
+            self.assertEqual(p1_input["content"], "第一行定稿正文\n01 / 01")
+            self.assertEqual(p1_input["source_assets"], ["asset_001", "diagram_02"])
             self.assertEqual(_run_cli("check", str(proj_json), "--summary").returncode, 0)
 
-    def test_layout_only_task_freezes_previous_text_and_deck_resolve_accepts_superset(self):
+    def test_explicit_freeze_text_replaces_implicit_scan_and_deck_resolve_accepts_superset(self):
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        import board_store
+
+        self.assertFalse(hasattr(board_store, "_is_layout_only_freeze"))
+
         with tempfile.TemporaryDirectory() as raw:
             base = Path(raw)
-            md = base / "unconfirmed.md"
-            md.write_text("# Deck\n\n## 现状判断\n保留第一句正文。\n\n## 行动路径\n保留第二页正文。\n", encoding="utf-8")
+            pages_src = base / "unconfirmed.json"
+            pages_src.write_text(
+                json.dumps(
+                    {
+                        "project": "Deck",
+                        "pages": [
+                            {"title": "现状判断", "content": "保留第一句正文。"},
+                            {"title": "行动路径", "content": "保留第二页正文。"},
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
             proj = base / "proj-freeze"
-            self.assertEqual(_run_cli("init", str(proj), "--source", str(md)).returncode, 0)
+            self.assertEqual(_run_cli("init", str(proj), "--source", str(pages_src)).returncode, 0)
             st0 = json.loads(_run_cli("state", str(proj)).stdout)
             self.assertFalse(st0["pages"]["p01"]["input"]["copy_confirmed"])
             rev1 = st0["pages"]["p01"]["revision"]
             rev2 = st0["pages"]["p02"]["revision"]
 
-            # Pure deck theme + page layout feedback with zero text rewrite feedback
-            _, fb = _run_store(
+            # Non-boolean freeze_text is rejected cleanly
+            res_bad_ft, bad_ft = _run_store(
                 proj,
                 {
                     "op": "feedback",
-                    "operation_id": "op_layout_only",
+                    "operation_id": "op_bad_freeze_type",
+                    "scope": "page",
+                    "freeze_text": "yes",
+                    "pages": {"p01": {"revision": rev1}},
+                },
+                browser=True,
+            )
+            self.assertNotEqual(res_bad_ft.returncode, 0)
+            self.assertEqual(bad_ft["code"], "invalid_feedback")
+
+            # 1) Task WITHOUT freeze_text (defaults to False) does NOT silently freeze text
+            _, fb_default = _run_store(
+                proj,
+                {
+                    "op": "feedback",
+                    "operation_id": "op_layout_default",
                     "scope": "deck",
-                    "template_id": "dark-cockpit",
                     "pages": {
                         "p01": {"revision": rev1, "layout_id": "architecture-flow", "annotations": [], "rewrite_elements": [], "feedback": ""},
                     },
                 },
                 browser=True,
             )
+            st_def = json.loads(_run_cli("state", str(proj)).stdout)
+            self.assertIs(st_def["tasks"][fb_default["task_id"]]["freeze_text"], False)
 
-            # 1) Pure geometric relayout keeping identical text passes commit
             p1_svg = proj / "slides" / "p01.svg"
             relayout_svg = (
                 '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
@@ -1504,27 +1877,45 @@ class BrowserTransportAndCollectionTests(unittest.TestCase):
                 '  <text id="page_num" data-workbench-id="page_num" data-role="chrome" x="1840" y="1040" font-size="16" fill="#838C9E">01 / 02</text>\n'
                 '</svg>\n'
             )
+            p1_svg.write_text(
+                relayout_svg.replace("</svg>", '  <text id="note_add" x="140" y="360" font-size="14" fill="#B8C0D0">补充标签</text>\n</svg>'),
+                encoding="utf-8",
+            )
+            unfrozen_commit = _run_cli("commit", str(proj), "--page", "p01", "--task-id", fb_default["task_id"])
+            self.assertEqual(unfrozen_commit.returncode, 0, unfrozen_commit.stdout + unfrozen_commit.stderr)
+
+            # Reset to clean relayout_svg for explicit freeze_text=True testing
             p1_svg.write_text(relayout_svg, encoding="utf-8")
-            ok_commit = _run_cli("commit", str(proj), "--page", "p01", "--task-id", fb["task_id"])
+            ok_commit = _run_cli("commit", str(proj), "--page", "p01")
             self.assertEqual(ok_commit.returncode, 0, ok_commit.stdout + ok_commit.stderr)
             rev1_new = json.loads(ok_commit.stdout)["revision"]
 
-            # 2) Re-bind layout-only task to new revision and try adding unsolicited label "CUT-IN" -> blocked!
+            # 2) Explicit freeze_text=True task freezes text when committing with --task-id
             _, fb2 = _run_store(
                 proj,
                 {
                     "op": "feedback",
-                    "operation_id": "op_layout_only_2",
+                    "operation_id": "op_layout_freeze_true",
                     "scope": "deck",
-                    "template_id": "soft-bento",
+                    "freeze_text": True,
                     "pages": {
                         "p01": {"revision": rev1_new, "layout_id": "architecture-flow", "annotations": [], "rewrite_elements": [], "feedback": ""},
                     },
                 },
                 browser=True,
             )
+            st_f2 = json.loads(_run_cli("state", str(proj)).stdout)
+            self.assertIs(st_f2["tasks"][fb2["task_id"]]["freeze_text"], True)
+
+            # Pure relayout keeping identical text passes commit with --task-id
+            p1_svg.write_text(relayout_svg.replace('x="140"', 'x="160"'), encoding="utf-8")
+            ok_frozen_relayout = _run_cli("commit", str(proj), "--page", "p01", "--task-id", fb2["task_id"])
+            self.assertEqual(ok_frozen_relayout.returncode, 0, ok_frozen_relayout.stdout + ok_frozen_relayout.stderr)
+            rev1_frozen = json.loads(ok_frozen_relayout.stdout)["revision"]
+
+            # Adding text under explicit freeze_text=True is blocked
             p1_svg.write_text(
-                relayout_svg.replace("</svg>", '  <text id="extra" x="140" y="360" font-size="14">CUT-IN</text>\n</svg>'),
+                relayout_svg.replace("</svg>", '  <text id="extra" x="140" y="360" font-size="14" fill="#B8C0D0">CUT-IN</text>\n</svg>'),
                 encoding="utf-8",
             )
             bad_add = _run_cli("commit", str(proj), "--page", "p01", "--task-id", fb2["task_id"])
@@ -1533,23 +1924,28 @@ class BrowserTransportAndCollectionTests(unittest.TestCase):
             self.assertEqual(bad_out["code"], "text_guard_violation")
             self.assertIn("layout_only_text_added", [v["kind"] for v in bad_out["violations"]])
 
-            # 3) Dropping text also blocked (even without passing --task-id explicitly)
+            # Dropping text under explicit freeze_text=True is blocked
             p1_svg.write_text(relayout_svg.replace("正文。", ""), encoding="utf-8")
-            bad_del = _run_cli("commit", str(proj), "--page", "p01")
+            bad_del = _run_cli("commit", str(proj), "--page", "p01", "--task-id", fb2["task_id"])
             self.assertNotEqual(bad_del.returncode, 0)
             bad_del_out = json.loads(bad_del.stdout)
             self.assertEqual(bad_del_out["code"], "text_guard_violation")
             self.assertIn("layout_only_text_removed", [v["kind"] for v in bad_del_out["violations"]])
 
+            # 3) Without passing --task-id, unrelated pending freeze_text=True task does NOT silently freeze commit
+            no_tid_commit = _run_cli("commit", str(proj), "--page", "p01")
+            self.assertEqual(no_tid_commit.returncode, 0, no_tid_commit.stdout + no_tid_commit.stderr)
+
             # Restore clean text & test resolve on scope=="deck" accepts superset results covering task pages
             p1_svg.write_text(relayout_svg, encoding="utf-8")
+            rev1_restored = json.loads(_run_cli("commit", str(proj), "--page", "p01").stdout)["revision"]
             superset_res = _run_cli(
                 "resolve",
                 str(proj),
                 "--task-id",
                 fb2["task_id"],
                 "--result",
-                f"p01={rev1_new}",
+                f"p01={rev1_restored}",
                 "--result",
                 f"p02={rev2}",
                 "--note",
@@ -1557,7 +1953,7 @@ class BrowserTransportAndCollectionTests(unittest.TestCase):
             )
             self.assertEqual(superset_res.returncode, 0, superset_res.stdout + superset_res.stderr)
 
-            # 4) Explicit text feedback lifts layout-only freeze when copy_confirmed=False
+            # 4) Extra page on scope=page is still rejected
             _, fb_text = _run_store(
                 proj,
                 {
@@ -1565,22 +1961,18 @@ class BrowserTransportAndCollectionTests(unittest.TestCase):
                     "operation_id": "op_text_edit",
                     "scope": "page",
                     "pages": {
-                        "p01": {"revision": rev1_new, "layout_id": "architecture-flow", "feedback": "精简副标题"},
+                        "p01": {"revision": rev1_restored, "layout_id": "architecture-flow", "feedback": "精简副标题"},
                     },
                 },
                 browser=True,
             )
-            # Missing task page must report missing_pages; extra page on scope=page must be rejected
-            miss_res = _run_cli("resolve", str(proj), "--task-id", fb_text["task_id"], "--result", f"p02={rev2}", "--note", "bad")
-            self.assertNotEqual(miss_res.returncode, 0)
-            self.assertIn("p01", json.loads(miss_res.stdout).get("missing_pages", []))
             extra_res = _run_cli(
                 "resolve",
                 str(proj),
                 "--task-id",
                 fb_text["task_id"],
                 "--result",
-                f"p01={rev1_new}",
+                f"p01={rev1_restored}",
                 "--result",
                 f"p02={rev2}",
                 "--note",
@@ -1593,19 +1985,552 @@ class BrowserTransportAndCollectionTests(unittest.TestCase):
             lifted = _run_cli("commit", str(proj), "--page", "p01", "--task-id", fb_text["task_id"])
             self.assertEqual(lifted.returncode, 0, lifted.stdout + lifted.stderr)
 
+    def test_stale_task_allows_unrelated_human_edits_and_blocks_conflicting_rewrite_elements(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            proj = root / "proj-stale"
+            self.assertEqual(_run_cli("init", str(proj), "--title", "原标题").returncode, 0)
+
+            working = proj / "slides" / "p01.svg"
+            working.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect id="bg" data-workbench-id="bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <text id="title" data-workbench-id="title" x="100" y="160" font-family="PingFang SC" font-size="44" fill="#111827">原标题</text>\n'
+                '  <text id="subtitle" data-workbench-id="subtitle" x="100" y="260" font-family="PingFang SC" font-size="24" fill="#374151">原副标题</text>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            c1 = _run_cli("commit", str(proj), "--page", "p01")
+            self.assertEqual(c1.returncode, 0, c1.stdout + c1.stderr)
+            rev1 = json.loads(c1.stdout)["revision"]
+
+            # Browser edits title first so it is in human_text_ledger
+            _, ed0 = _run_store(
+                proj,
+                {
+                    "op": "apply_edits",
+                    "operation_id": "op_st_ed0",
+                    "page_key": "p01",
+                    "base_revision": rev1,
+                    "edits": [{"element_id": "title", "kind": "text", "value": "人工初版标题"}],
+                },
+                browser=True,
+            )
+            rev2 = ed0["revision"]
+
+            # Submit task authorizing rewrite of "title" at rev2
+            _, fb1 = _run_store(
+                proj,
+                {
+                    "op": "feedback",
+                    "operation_id": "op_st_fb1",
+                    "scope": "page",
+                    "pages": {
+                        "p01": {"revision": rev2, "rewrite_elements": ["title"], "feedback": "压缩标题"},
+                    },
+                },
+                browser=True,
+            )
+
+            # While model is working, human edits UNRELATED "subtitle" in browser (advancing revision to rev3)
+            _, ed_unrelated = _run_store(
+                proj,
+                {
+                    "op": "apply_edits",
+                    "operation_id": "op_st_unrelated",
+                    "page_key": "p01",
+                    "base_revision": rev2,
+                    "edits": [{"element_id": "subtitle", "kind": "text", "value": "人工随手改副标题"}],
+                },
+                browser=True,
+            )
+            self.assertTrue(ed_unrelated["ok"])
+            rev3 = ed_unrelated["revision"]
+            self.assertNotEqual(rev3, rev2)
+
+            # Model rewrites authorized "title" while keeping human's new "subtitle" -> MUST SUCCEED (no stale_task!)
+            cur_svg = working.read_text(encoding="utf-8")
+            self.assertIn("人工随手改副标题", cur_svg)
+            working.write_text(cur_svg.replace("人工初版标题", "精简授权标题"), encoding="utf-8")
+            ok_res = _run_cli("commit", str(proj), "--page", "p01", "--task-id", fb1["task_id"])
+            self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
+            rev4 = json.loads(ok_res.stdout)["revision"]
+
+            # Submit second task authorizing rewrite of "title" at rev4
+            _, fb2 = _run_store(
+                proj,
+                {
+                    "op": "feedback",
+                    "operation_id": "op_st_fb2",
+                    "scope": "page",
+                    "pages": {
+                        "p01": {"revision": rev4, "rewrite_elements": ["title"], "feedback": "再改标题"},
+                    },
+                },
+                browser=True,
+            )
+
+            # Human concurrently edits "title" itself -> MUST FAIL with stale_task!
+            _, ed_conflict = _run_store(
+                proj,
+                {
+                    "op": "apply_edits",
+                    "operation_id": "op_st_conflict",
+                    "page_key": "p01",
+                    "base_revision": rev4,
+                    "edits": [{"element_id": "title", "kind": "text", "value": "并发冲突标题"}],
+                },
+                browser=True,
+            )
+            self.assertTrue(ed_conflict["ok"])
+            rev5 = ed_conflict["revision"]
+            working.write_text(working.read_text(encoding="utf-8").replace("并发冲突标题", "模型覆盖标题"), encoding="utf-8")
+            bad_conflict = _run_cli("commit", str(proj), "--page", "p01", "--task-id", fb2["task_id"])
+            self.assertNotEqual(bad_conflict.returncode, 0)
+            conflict_out = json.loads(bad_conflict.stdout)
+            self.assertEqual(conflict_out["code"], "stale_task")
+            self.assertIn("title", conflict_out.get("conflicting_elements", []))
+
+            # Submit third task authorizing rewrite of "subtitle" at rev5, then human deletes "subtitle" -> stale_task!
+            _, fb3 = _run_store(
+                proj,
+                {
+                    "op": "feedback",
+                    "operation_id": "op_st_fb3",
+                    "scope": "page",
+                    "pages": {
+                        "p01": {"revision": rev5, "rewrite_elements": ["subtitle"], "feedback": "改副标题"},
+                    },
+                },
+                browser=True,
+            )
+            # Reset working file cleanly before browser delete
+            working.write_text(json.loads(_run_cli("get", str(proj), "--page", "p01").stdout)["svg"], encoding="utf-8")
+            _, ed_del = _run_store(
+                proj,
+                {
+                    "op": "apply_edits",
+                    "operation_id": "op_st_del",
+                    "page_key": "p01",
+                    "base_revision": rev5,
+                    "edits": [{"element_id": "subtitle", "kind": "delete"}],
+                },
+                browser=True,
+            )
+            self.assertTrue(ed_del["ok"])
+            working.write_text(working.read_text(encoding="utf-8").replace("并发冲突标题", "并发冲突标题2"), encoding="utf-8")
+            bad_del = _run_cli("commit", str(proj), "--page", "p01", "--task-id", fb3["task_id"])
+            self.assertNotEqual(bad_del.returncode, 0)
+            del_out = json.loads(bad_del.stdout)
+            self.assertEqual(del_out["code"], "stale_task")
+            self.assertIn("subtitle", del_out.get("conflicting_elements", []))
+
+    def test_resolve_defaults_missing_results_to_current_head_revisions(self):
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            pages_src = base / "two.json"
+            pages_src.write_text(
+                json.dumps(
+                    {
+                        "project": "Deck",
+                        "pages": [
+                            {"title": "Page One", "content": "Alpha copy."},
+                            {"title": "Page Two", "content": "Beta copy."},
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            proj = base / "proj-resolve-default"
+            self.assertEqual(_run_cli("init", str(proj), "--source", str(pages_src)).returncode, 0)
+            st0 = json.loads(_run_cli("state", str(proj)).stdout)
+            rev1_old = st0["pages"]["p01"]["revision"]
+            rev2 = st0["pages"]["p02"]["revision"]
+
+            # 1) Deck task on p01 + p02, advance p01, resolve WITHOUT --result/--results
+            _, fb1 = _run_store(
+                proj,
+                {
+                    "op": "feedback",
+                    "operation_id": "op_res_fb1",
+                    "scope": "deck",
+                    "pages": {
+                        "p01": {"revision": rev1_old, "feedback": "Polish p01"},
+                        "p02": {"revision": rev2, "feedback": "Check p02"},
+                    },
+                },
+                browser=True,
+            )
+            p1_svg = proj / "slides" / "p01.svg"
+            p1_svg.write_text(p1_svg.read_text(encoding="utf-8").replace("Alpha copy.", "Alpha copy updated."), encoding="utf-8")
+            c1 = _run_cli("commit", str(proj), "--page", "p01", "--task-id", fb1["task_id"])
+            self.assertEqual(c1.returncode, 0, c1.stdout + c1.stderr)
+            rev1_new = json.loads(c1.stdout)["revision"]
+
+            res_auto = _run_cli("resolve", str(proj), "--task-id", fb1["task_id"], "--note", "Auto-bound head revisions")
+            self.assertEqual(res_auto.returncode, 0, res_auto.stdout + res_auto.stderr)
+            auto_out = json.loads(res_auto.stdout)
+            self.assertEqual(auto_out["status"], "resolved")
+            self.assertEqual(auto_out["results"], {"p01": rev1_new, "p02": rev2})
+            _, st_br = _run_store(proj, {"op": "state"}, browser=True)
+            self.assertEqual(st_br["tasks"][fb1["task_id"]]["results"], {"p01": rev1_new, "p02": rev2})
+
+            # 2) Partial explicit --result honors explicit mapping and defaults omitted task pages
+            _, fb2 = _run_store(
+                proj,
+                {
+                    "op": "feedback",
+                    "operation_id": "op_res_fb2",
+                    "scope": "deck",
+                    "pages": {
+                        "p01": {"revision": rev1_new, "feedback": "Check p01"},
+                        "p02": {"revision": rev2, "feedback": "Check p02"},
+                    },
+                },
+                browser=True,
+            )
+            res_partial = _run_cli(
+                "resolve", str(proj), "--task-id", fb2["task_id"],
+                "--result", f"p01={rev1_old}", "--note", "Explicit p01, default p02",
+            )
+            self.assertEqual(res_partial.returncode, 0, res_partial.stdout + res_partial.stderr)
+            self.assertEqual(json.loads(res_partial.stdout)["results"], {"p01": rev1_old, "p02": rev2})
+
+            # 3) Single-page task rejects extra page and wrong-page revision, succeeds with zero --result
+            _, fb3 = _run_store(
+                proj,
+                {
+                    "op": "feedback",
+                    "operation_id": "op_res_fb3",
+                    "scope": "page",
+                    "pages": {"p01": {"revision": rev1_new, "feedback": "Single page"}},
+                },
+                browser=True,
+            )
+            bad_extra = _run_cli("resolve", str(proj), "--task-id", fb3["task_id"], "--result", f"p02={rev2}", "--note", "bad")
+            self.assertNotEqual(bad_extra.returncode, 0)
+            self.assertIn("p02", json.loads(bad_extra.stdout).get("extra_pages", []))
+
+            bad_wrong = _run_cli("resolve", str(proj), "--task-id", fb3["task_id"], "--result", f"p01={rev2}", "--note", "bad")
+            self.assertNotEqual(bad_wrong.returncode, 0)
+            self.assertEqual(json.loads(bad_wrong.stdout)["code"], "invalid_result")
+
+            ok_single = _run_cli("resolve", str(proj), "--task-id", fb3["task_id"], "--note", "Default single page")
+            self.assertEqual(ok_single.returncode, 0, ok_single.stdout + ok_single.stderr)
+            self.assertEqual(json.loads(ok_single.stdout)["results"], {"p01": rev1_new})
+
+    def test_page_metadata_manifests_stay_synchronized_across_order_add_delete_without_collection_managed(self):
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            pages_src = base / "two.json"
+            pages_src.write_text(
+                json.dumps(
+                    {
+                        "project": "Deck",
+                        "pages": [
+                            {"title": "Page One", "content": "Alpha."},
+                            {"title": "Page Two", "content": "Beta."},
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            proj = base / "proj-sync-meta"
+            self.assertEqual(_run_cli("init", str(proj), "--source", str(pages_src)).returncode, 0)
+
+            def _read_orders():
+                head = json.loads((proj / "_internal" / "store" / "head.json").read_text(encoding="utf-8"))
+                manifest = json.loads((proj / "_internal" / "manifest.json").read_text(encoding="utf-8"))
+                pc = json.loads((proj / "_internal" / "content" / "page_content.json").read_text(encoding="utf-8"))
+                return head, head["order"], manifest["pages"], [p["page_key"] for p in pc["pages"]]
+
+            # 1) Reorder BEFORE any add-page/delete-page must sync head, manifest, and page_content
+            res_ord, _ = _run_store(
+                proj,
+                {"op": "reorder", "operation_id": "op_meta_ord", "order": ["p02", "p01"], "base_order": ["p01", "p02"]},
+                browser=True,
+            )
+            self.assertEqual(res_ord.returncode, 0, res_ord.stderr)
+            head, h_ord, m_ord, pc_ord = _read_orders()
+            self.assertEqual(h_ord, ["p02", "p01"])
+            self.assertEqual(m_ord, ["p02", "p01"])
+            self.assertEqual(pc_ord, ["p02", "p01"])
+            self.assertNotIn("collection_managed", head)
+
+            # 2) add-page inserts cleanly across all three files
+            p3_svg = proj / "slides" / "p03.svg"
+            p3_svg.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">'
+                '<text id="t3" data-workbench-id="t3" x="80" y="100" font-size="32" fill="#111827">Page Three</text></svg>\n',
+                encoding="utf-8",
+            )
+            res_add = _run_cli("add-page", str(proj), "--page", "p03", "--title", "Page Three", "--before", "p01")
+            self.assertEqual(res_add.returncode, 0, res_add.stdout + res_add.stderr)
+            head, h_ord, m_ord, pc_ord = _read_orders()
+            self.assertEqual(h_ord, ["p02", "p03", "p01"])
+            self.assertEqual(m_ord, ["p02", "p03", "p01"])
+            self.assertEqual(pc_ord, ["p02", "p03", "p01"])
+            self.assertNotIn("collection_managed", head)
+
+            # 3) delete-page removes cleanly across all three files and unlinks working SVG
+            res_del = _run_cli("delete-page", str(proj), "--page", "p02")
+            self.assertEqual(res_del.returncode, 0, res_del.stdout + res_del.stderr)
+            head, h_ord, m_ord, pc_ord = _read_orders()
+            self.assertEqual(h_ord, ["p03", "p01"])
+            self.assertEqual(m_ord, ["p03", "p01"])
+            self.assertEqual(pc_ord, ["p03", "p01"])
+            self.assertNotIn("collection_managed", head)
+            self.assertFalse((proj / "slides" / "p02.svg").exists())
+
+    def test_head_operations_are_bounded_without_full_receipt_bloat_and_preserve_idempotency(self):
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        import board_store
+
+        with tempfile.TemporaryDirectory() as raw:
+            proj = Path(raw) / "proj-ops-bound"
+            self.assertEqual(_run_cli("init", str(proj), "--title", "Ops Bound").returncode, 0)
+            st0 = board_store.commit(proj, {"op": "state"})
+            cur_rev = st0["pages"]["p01"]["revision"]
+
+            cap = getattr(board_store, "MAX_HEAD_OPERATIONS", 128)
+            first_cmd = {
+                "op": "save",
+                "operation_id": "op_bound_000",
+                "page_key": "p01",
+                "base_revision": cur_rev,
+                "edits": [{"element_id": "title", "kind": "text", "value": "Edit 0"}],
+            }
+            first_receipt = board_store.commit(proj, first_cmd, browser=True)
+            self.assertTrue(first_receipt["ok"])
+            cur_rev = first_receipt["revision"]
+
+            for idx in range(1, cap + 12):
+                cmd = {
+                    "op": "save",
+                    "operation_id": f"op_bound_{idx:03d}",
+                    "page_key": "p01",
+                    "base_revision": cur_rev,
+                    "edits": [{"element_id": "title", "kind": "text", "value": f"Edit {idx}"}],
+                }
+                res = board_store.commit(proj, cmd, browser=True)
+                self.assertTrue(res["ok"])
+                cur_rev = res["revision"]
+
+            head = json.loads((proj / "_internal" / "store" / "head.json").read_text(encoding="utf-8"))
+            ops = head["operations"]
+            self.assertLessEqual(len(ops), cap)
+            self.assertNotIn("op_bound_000", ops)
+            for meta in ops.values():
+                self.assertNotIn("receipt", meta)
+
+            # Replaying pruned op_bound_000 with identical command returns exact original receipt
+            replayed = board_store.commit(proj, first_cmd, browser=True)
+            self.assertEqual(replayed, first_receipt)
+
+            # Replaying pruned op_bound_000 with different command raises operation_reused
+            altered = {**first_cmd, "edits": [{"element_id": "title", "kind": "text", "value": "Tampered"}]}
+            with self.assertRaises(board_store.StoreError) as ctx:
+                board_store.commit(proj, altered, browser=True)
+            self.assertEqual(ctx.exception.code, "operation_reused")
+
+    def test_human_changes_reports_style_and_image_geometry_edits_and_strips_conflicting_inline_style(self):
+        import xml.etree.ElementTree as ET
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            proj = root / "proj-style-geom"
+            self.assertEqual(_run_cli("init", str(proj), "--title", "Style Geom").returncode, 0)
+            img = root / "hero.png"
+            img.write_bytes(_png_bytes(160, 100, (0x22, 0x44, 0x66)))
+            self.assertEqual(_run_cli("asset", "add", str(proj), str(img), "--id", "hero", "--page", "p01").returncode, 0)
+
+            working = proj / "slides" / "p01.svg"
+            working.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect id="bg" data-workbench-id="bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <text id="styled_txt" data-workbench-id="styled_txt" x="120" y="160" font-family="PingFang SC" font-weight="400" style="fill: #111827; font-size: 24px; letter-spacing: 0.5px">Styled Title</text>\n'
+                '  <image id="hero_img" data-workbench-id="hero_img" x="120" y="300" width="480" height="300" preserveAspectRatio="xMidYMid slice" href="../_internal/source/assets/hero.png"/>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            c1 = _run_cli("commit", str(proj), "--page", "p01")
+            self.assertEqual(c1.returncode, 0, c1.stdout + c1.stderr)
+            r_model = json.loads(c1.stdout)["revision"]
+
+            res_ed, ed = _run_store(
+                proj,
+                {
+                    "op": "apply_edits",
+                    "operation_id": "op_sg_1",
+                    "page_key": "p01",
+                    "base_revision": r_model,
+                    "edits": [
+                        {
+                            "element_id": "styled_txt",
+                            "kind": "attributes",
+                            "attributes": {"fill": "#E24B2B", "font-size": "36", "font-weight": "700"},
+                        },
+                        {
+                            "element_id": "hero_img",
+                            "kind": "attributes",
+                            "attributes": {"x": "200", "y": "340", "width": "640", "height": "400"},
+                        },
+                        {
+                            "element_id": "hero_img",
+                            "kind": "image",
+                            "preserve_aspect_ratio": "xMidYMid meet",
+                        },
+                    ],
+                },
+                browser=True,
+            )
+            self.assertEqual(res_ed.returncode, 0, res_ed.stdout + res_ed.stderr)
+            r_h1 = ed["revision"]
+
+            # Inline style conflicts stripped while preserving non-conflicting declarations; inline_svg stays updated
+            _, got = _run_store(proj, {"op": "get", "page_key": "p01"}, browser=True)
+            stored_tree = ET.fromstring(got["svg"])
+            stored_txt = next(n for n in stored_tree.iter() if n.get("data-workbench-id") == "styled_txt")
+            self.assertEqual(stored_txt.get("fill"), "#E24B2B")
+            self.assertEqual(stored_txt.get("font-size"), "36")
+            self.assertEqual(stored_txt.get("font-weight"), "700")
+            self.assertIn("letter-spacing: 0.5px", stored_txt.get("style", ""))
+            self.assertNotIn("fill:", stored_txt.get("style", ""))
+            self.assertNotIn("font-size:", stored_txt.get("style", ""))
+
+            inline_tree = ET.fromstring(got["inline_svg"])
+            inline_txt = next(n for n in inline_tree.iter() if n.get("data-review-id") == "styled_txt")
+            self.assertEqual(inline_txt.get("fill"), "#E24B2B")
+            self.assertEqual(inline_txt.get("font-size"), "36")
+            self.assertEqual(inline_txt.get("font-weight"), "700")
+
+            # Net human_changes reports style_changes and image_geometry_changes with element_id
+            _, fb = _run_store(
+                proj,
+                {
+                    "op": "feedback",
+                    "operation_id": "op_sg_fb",
+                    "scope": "page",
+                    "pages": {"p01": {"revision": r_h1, "feedback": "Keep edits"}},
+                },
+                browser=True,
+            )
+            st = json.loads(_run_cli("state", str(proj)).stdout)
+            hc = st["tasks"][fb["task_id"]]["pages"]["p01"]["human_changes"]
+            self.assertTrue(hc["has_changes"])
+            self.assertEqual(
+                hc["style_changes"],
+                [
+                    {
+                        "element_id": "styled_txt",
+                        "tag": "text",
+                        "before": {"font-size": "24px", "font-weight": "400", "fill": "#111827"},
+                        "after": {"font-size": "36", "font-weight": "700", "fill": "#E24B2B"},
+                    }
+                ],
+            )
+            self.assertEqual(
+                hc["image_geometry_changes"],
+                [
+                    {
+                        "element_id": "hero_img",
+                        "before": {
+                            "x": "120",
+                            "y": "300",
+                            "width": "480",
+                            "height": "300",
+                            "preserveAspectRatio": "xMidYMid slice",
+                        },
+                        "after": {
+                            "x": "200",
+                            "y": "340",
+                            "width": "640",
+                            "height": "400",
+                            "preserveAspectRatio": "xMidYMid meet",
+                        },
+                    }
+                ],
+            )
+
+    def test_multiline_text_lines_dy_step_matches_workbench_explicit_dy_y_delta_and_1_35x(self):
+        import xml.etree.ElementTree as ET
+
+        with tempfile.TemporaryDirectory() as raw:
+            proj = Path(raw) / "proj-dy"
+            self.assertEqual(_run_cli("init", str(proj), "--title", "DY Test").returncode, 0)
+            working = proj / "slides" / "p01.svg"
+            working.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <text id="t_single" data-workbench-id="t_single" x="100" y="120" style="font-size: 20px" fill="#111827">One</text>\n'
+                '  <text id="t_abs_y" data-workbench-id="t_abs_y" x="100" y="200" font-size="24" fill="#111827">'
+                '<tspan x="100" y="200">L1</tspan><tspan x="100" y="242">L2</tspan></text>\n'
+                '  <text id="t_explicit_dy" data-workbench-id="t_explicit_dy" x="100" y="340" font-size="24" fill="#111827">'
+                '<tspan x="100" dy="0">A</tspan><tspan x="100" dy="38">B</tspan></text>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rev0 = json.loads(_run_cli("commit", str(proj), "--page", "p01").stdout)["revision"]
+            res_ed, ed = _run_store(
+                proj,
+                {
+                    "op": "apply_edits",
+                    "operation_id": "op_dy_1",
+                    "page_key": "p01",
+                    "base_revision": rev0,
+                    "edits": [
+                        {"element_id": "t_single", "kind": "text_lines", "lines": ["One", "Two"]},
+                        {"element_id": "t_abs_y", "kind": "text_lines", "lines": ["L1", "L2", "L3"]},
+                        {"element_id": "t_explicit_dy", "kind": "text_lines", "lines": ["A", "B", "C"]},
+                    ],
+                },
+                browser=True,
+            )
+            self.assertEqual(res_ed.returncode, 0, res_ed.stdout + res_ed.stderr)
+            _, got = _run_store(proj, {"op": "get", "page_key": "p01"}, browser=True)
+            tree = ET.fromstring(got["svg"])
+
+            def _tspans(eid):
+                node = next(n for n in tree.iter() if n.get("data-workbench-id") == eid)
+                return [c for c in list(node) if c.tag.split("}")[-1] == "tspan"]
+
+            s_spans = _tspans("t_single")
+            self.assertEqual([s.get("dy") for s in s_spans], ["0", "27"])
+
+            y_spans = _tspans("t_abs_y")
+            self.assertEqual(y_spans[2].get("dy"), "42")
+            self.assertIsNone(y_spans[2].get("y"))
+
+            d_spans = _tspans("t_explicit_dy")
+            self.assertEqual(d_spans[2].get("dy"), "38")
+
     def test_deferred_visual_audit_allows_extra_pages_on_page_resolve_and_clears_pending(self):
         with tempfile.TemporaryDirectory() as raw:
             base = Path(raw)
-            md = base / "two.md"
-            md.write_text("# Deck\n\n## Page One\nAlpha copy.\n\n## Page Two\nBeta copy.\n", encoding="utf-8")
+            pages_src = base / "two.json"
+            pages_src.write_text(
+                json.dumps(
+                    {
+                        "project": "Deck",
+                        "pages": [
+                            {"title": "Page One", "content": "Alpha copy."},
+                            {"title": "Page Two", "content": "Beta copy."},
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
             proj = base / "proj-audit"
-            self.assertEqual(_run_cli("init", str(proj), "--source", str(md)).returncode, 0)
-            self.assertEqual(_run_cli("template", "apply", str(proj), "--template-id", "editorial-wireframe").returncode, 0)
+            self.assertEqual(_run_cli("init", str(proj), "--source", str(pages_src)).returncode, 0)
+            self.assertEqual(_run_cli("theme", "apply", str(proj), "--theme-id", "editorial-wireframe").returncode, 0)
 
             # Instant reskin via browser apply_theme sets theme_visual_audit.pending = True
             _, reskin = _run_store(
                 proj,
-                {"op": "apply_theme", "operation_id": "op_reskin_audit", "template_id": "dark-cockpit"},
+                {"op": "apply_theme", "operation_id": "op_reskin_audit", "theme_id": "dark-cockpit"},
                 browser=True,
             )
             self.assertTrue(reskin["ok"], reskin)
@@ -1615,8 +2540,47 @@ class BrowserTransportAndCollectionTests(unittest.TestCase):
             rev1 = st1["pages"]["p01"]["revision"]
             rev2 = st1["pages"]["p02"]["revision"]
 
-            # Next page-scoped feedback task allows resolving both p01 and audited p02, and clears pending
-            _, fb = _run_store(
+            # 1) Normal single-page resolve WITHOUT --audit-done rejects extra out-of-scope pages and leaves pending=True
+            _, fb_plain = _run_store(
+                proj,
+                {
+                    "op": "feedback",
+                    "operation_id": "op_fb_plain",
+                    "scope": "page",
+                    "pages": {"p01": {"revision": rev1, "feedback": "Fix typo", "annotations": [], "rewrite_elements": []}},
+                },
+                browser=True,
+            )
+            res_extra_rejected = _run_cli(
+                "resolve",
+                str(proj),
+                "--task-id",
+                fb_plain["task_id"],
+                "--result",
+                f"p01={rev1}",
+                "--result",
+                f"p02={rev2}",
+                "--note",
+                "Extra page without --audit-done",
+            )
+            self.assertNotEqual(res_extra_rejected.returncode, 0)
+
+            res_plain = _run_cli(
+                "resolve",
+                str(proj),
+                "--task-id",
+                fb_plain["task_id"],
+                "--result",
+                f"p01={rev1}",
+                "--note",
+                "Fixed p01 only",
+            )
+            self.assertEqual(res_plain.returncode, 0, res_plain.stdout + res_plain.stderr)
+            st_mid = json.loads(_run_cli("state", str(proj)).stdout)
+            self.assertTrue(st_mid["theme_visual_audit"]["pending"])
+
+            # 2) Explicit --audit-done allows resolving both p01 and audited p02, and clears pending
+            _, fb_audit = _run_store(
                 proj,
                 {
                     "op": "feedback",
@@ -1630,13 +2594,14 @@ class BrowserTransportAndCollectionTests(unittest.TestCase):
                 "resolve",
                 str(proj),
                 "--task-id",
-                fb["task_id"],
+                fb_audit["task_id"],
                 "--result",
                 f"p01={rev1}",
                 "--result",
                 f"p02={rev2}",
                 "--note",
                 "Fixed p01 and audited p02 after dark-cockpit reskin",
+                "--audit-done",
             )
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             st2 = json.loads(_run_cli("state", str(proj)).stdout)
@@ -1897,6 +2862,315 @@ class SessionLeaseAndWaitTests(unittest.TestCase):
             self.assertEqual(len(wait_hc["asset_swaps"]), 1)
             self.assertEqual(wait_hc["asset_swaps"][0]["element_id"], "hero_img")
             self.assertNotEqual(wait_hc["asset_swaps"][0]["before_sha256"], wait_hc["asset_swaps"][0]["after_sha256"])
+
+    def test_wait_wakes_immediately_on_preexisting_unacknowledged_events_and_skips_idle_rehashing(self):
+        from unittest.mock import patch
+
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        import board_store
+        import board_wait
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            proj = root / "wait-race-perf"
+            self.assertEqual(_run_cli("init", str(proj), "--title", "Race Perf").returncode, 0)
+            st0 = json.loads(_run_cli("state", str(proj)).stdout)
+            rev0 = st0["pages"]["p01"]["revision"]
+
+            # Make a browser edit so human_changes is non-empty when enriched
+            _, ed = _run_store(
+                proj,
+                {
+                    "op": "save",
+                    "operation_id": "op_wp_ed",
+                    "page_key": "p01",
+                    "base_revision": rev0,
+                    "edits": [{"element_id": "title", "kind": "text", "value": "Race Perf Edited"}],
+                },
+                browser=True,
+            )
+            self.assertTrue(ed["ok"])
+            rev1 = ed["revision"]
+
+            # 1) Task submitted BEFORE wait attaches -> wakes immediately with enriched human_changes!
+            _, fb1 = _run_store(
+                proj,
+                {
+                    "op": "feedback",
+                    "operation_id": "op_wp_fb1",
+                    "scope": "page",
+                    "pages": {"p01": {"revision": rev1, "feedback": "Submitted before wait"}},
+                },
+                browser=True,
+            )
+            self.assertTrue(fb1["ok"])
+
+            t0 = time.monotonic()
+            res_w1 = _run_cli("wait", str(proj), "--session", "sess_race_1", "--timeout", "3000", "--poll", "25")
+            elapsed_w1 = time.monotonic() - t0
+            self.assertEqual(res_w1.returncode, 0, res_w1.stdout + res_w1.stderr)
+            evt1 = json.loads(res_w1.stdout)
+            self.assertEqual(evt1["event"], "task")
+            self.assertEqual(evt1["task"]["task_id"], fb1["task_id"])
+            self.assertTrue(evt1["task"]["pages"]["p01"]["human_changes"]["has_changes"])
+            self.assertLess(elapsed_w1, 2.5)
+
+            # Second wait does NOT re-deliver already-acknowledged fb1
+            res_w1_again = _run_cli("wait", str(proj), "--session", "sess_race_1b", "--timeout", "120", "--poll", "25")
+            self.assertEqual(res_w1_again.returncode, 0, res_w1_again.stderr)
+            self.assertEqual(json.loads(res_w1_again.stdout)["event"], "timeout")
+
+            # 2) Export request submitted BEFORE wait attaches -> wakes immediately, then acknowledged
+            _, snap1 = _run_store(
+                proj,
+                {"op": "snapshot", "operation_id": "op_wp_snap1", "purpose": "board"},
+                browser=True,
+            )
+            self.assertTrue(snap1["ok"])
+            res_w2 = _run_cli("wait", str(proj), "--session", "sess_race_2", "--timeout", "3000", "--poll", "25")
+            self.assertEqual(res_w2.returncode, 0, res_w2.stdout + res_w2.stderr)
+            evt2 = json.loads(res_w2.stdout)
+            self.assertEqual(evt2["event"], "export")
+            self.assertEqual(evt2["export"]["snapshot_id"], snap1["snapshot_id"])
+
+            res_w2_again = _run_cli("wait", str(proj), "--session", "sess_race_2b", "--timeout", "120", "--poll", "25")
+            self.assertEqual(res_w2_again.returncode, 0, res_w2_again.stderr)
+            self.assertEqual(json.loads(res_w2_again.stdout)["event"], "timeout")
+
+            # 3) Explicit --after now suppresses pre-existing unacknowledged task without losing it
+            _, fb2 = _run_store(
+                proj,
+                {
+                    "op": "feedback",
+                    "operation_id": "op_wp_fb2",
+                    "scope": "page",
+                    "pages": {"p01": {"revision": rev1, "feedback": "Filtered by after"}},
+                },
+                browser=True,
+            )
+            res_after = _run_cli("wait", str(proj), "--session", "sess_after", "--after", "now", "--timeout", "120", "--poll", "25")
+            self.assertEqual(res_after.returncode, 0, res_after.stdout + res_after.stderr)
+            self.assertEqual(json.loads(res_after.stdout)["event"], "timeout")
+
+            # Without --after now, fb2 wakes immediately
+            res_fb2 = _run_cli("wait", str(proj), "--session", "sess_after_2", "--timeout", "3000", "--poll", "25")
+            self.assertEqual(res_fb2.returncode, 0, res_fb2.stdout + res_fb2.stderr)
+            self.assertEqual(json.loads(res_fb2.stdout)["task"]["task_id"], fb2["task_id"])
+
+            # 4) Idle polling with unchanged head.json (even with pending tasks in store) does ZERO XML/revision hashing
+            rev_calls = 0
+            hc_calls = 0
+            snap_calls = 0
+            real_rev_record = board_store.revision_record
+            real_summarize = board_store.summarize_human_changes
+            real_read_wait = board_wait.read_wait_snapshot
+
+            def counting_rev(*args, **kwargs):
+                nonlocal rev_calls
+                rev_calls += 1
+                return real_rev_record(*args, **kwargs)
+
+            def counting_hc(*args, **kwargs):
+                nonlocal hc_calls
+                hc_calls += 1
+                return real_summarize(*args, **kwargs)
+
+            def counting_read_wait(*args, **kwargs):
+                nonlocal snap_calls
+                snap_calls += 1
+                return real_read_wait(*args, **kwargs)
+
+            with patch.object(board_store, "revision_record", side_effect=counting_rev), \
+                 patch.object(board_store, "summarize_human_changes", side_effect=counting_hc), \
+                 patch.object(board_wait, "read_wait_snapshot", side_effect=counting_read_wait):
+                evt_idle = board_wait.wait_for_board_event(
+                    proj,
+                    session_id="sess_idle_perf",
+                    timeout_ms=220,
+                    poll_ms=25,
+                )
+            self.assertEqual(evt_idle["event"], "timeout")
+            self.assertEqual(rev_calls, 0, f"Idle wait must not hash/read revisions, got {rev_calls}")
+            self.assertEqual(hc_calls, 0, f"Idle wait must not compute human_changes, got {hc_calls}")
+            self.assertLessEqual(snap_calls, 1, f"Idle wait must guard polling on head.json stat, got {snap_calls} reads")
+
+            # 5) Lazy human_changes runs ONLY once for the newly woken task (not for fb1/fb2)
+            _, fb3 = _run_store(
+                proj,
+                {
+                    "op": "feedback",
+                    "operation_id": "op_wp_fb3",
+                    "scope": "page",
+                    "pages": {"p01": {"revision": rev1, "feedback": "Lazy wake check"}},
+                },
+                browser=True,
+            )
+            hc_calls = 0
+            with patch.object(board_store, "summarize_human_changes", side_effect=counting_hc):
+                evt_lazy = board_wait.wait_for_board_event(
+                    proj,
+                    session_id="sess_lazy_perf",
+                    timeout_ms=1000,
+                    poll_ms=25,
+                )
+            self.assertEqual(evt_lazy["event"], "task")
+            self.assertEqual(evt_lazy["task"]["task_id"], fb3["task_id"])
+            self.assertEqual(hc_calls, 1, f"Expected lazy human_changes once for woken task, got {hc_calls}")
+
+    def test_allowed_image_extensions_and_atomic_hash_helpers_are_unified_across_intake_store_and_validation(self):
+        from PIL import Image
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        import board_store
+        import check_svg
+        import intake
+        from lib import common
+
+        self.assertEqual(common.ALLOWED_IMAGE_EXTENSIONS, (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"))
+        self.assertIs(board_store.ALLOWED_IMAGE_EXTENSIONS, common.ALLOWED_IMAGE_EXTENSIONS)
+        self.assertEqual(set(intake.IMAGE_SUFFIXES), set(common.ALLOWED_IMAGE_EXTENSIONS))
+        self.assertIs(board_store.atomic, common.atomic_bytes)
+        self.assertIs(board_store.digest, common.sha256_bytes)
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+
+            # 1) Flat image folder containing only .bmp (unsupported by store) is rejected by intake
+            bmp_only_dir = root / "bmp_only"
+            bmp_only_dir.mkdir()
+            Image.new("RGB", (20, 20), (10, 20, 30)).save(bmp_only_dir / "legacy.bmp", format="BMP")
+            res_bmp = _run_cli("init", str(root / "proj-bmp"), "--source", str(bmp_only_dir))
+            self.assertNotEqual(res_bmp.returncode, 0, res_bmp.stdout)
+
+            # 2) Flat image folder with .png + .bmp only ingests the allowed .png
+            mixed_dir = root / "mixed"
+            mixed_dir.mkdir()
+            Image.new("RGB", (40, 20), (10, 20, 30)).save(mixed_dir / "ok.png", format="PNG")
+            Image.new("RGB", (40, 20), (40, 50, 60)).save(mixed_dir / "skip.bmp", format="BMP")
+            proj = root / "proj-mixed"
+            res_ok = _run_cli("init", str(proj), "--source", str(mixed_dir))
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+            assets_doc = json.loads((proj / "_internal" / "source" / "source_assets.json").read_text(encoding="utf-8"))
+            self.assertEqual([a["original_ref"] for a in assets_doc["assets"]], ["ok.png"])
+
+            # 3) check_svg rejects local <image> with unsupported extension (.bmp) consistent with store
+            bmp_asset = proj / "_internal" / "source" / "assets" / "bad.bmp"
+            Image.new("RGB", (40, 20), (10, 20, 30)).save(bmp_asset, format="BMP")
+            bad_svg = proj / "slides" / "p01.svg"
+            bad_svg.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <image id="bmp_img" x="100" y="200" width="200" height="100" preserveAspectRatio="xMidYMid meet" href="../_internal/source/assets/bad.bmp"/>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rep = check_svg.validate_file(bad_svg)
+            self.assertEqual(rep["status"], "fail", rep["issues"])
+            err_codes = [i["code"] for i in rep["issues"] if i["severity"] == "error"]
+            self.assertTrue(any("IMAGE" in code for code in err_codes), rep["issues"])
+
+    def test_wait_does_not_miss_wakeup_on_concurrent_head_update_during_read(self):
+        from unittest.mock import patch
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        import board_store
+        import board_wait
+
+        with tempfile.TemporaryDirectory() as raw:
+            proj = Path(raw) / "wait-toctou"
+            self.assertEqual(_run_cli("init", str(proj), "--title", "Wait TOCTOU").returncode, 0)
+            st = json.loads(_run_cli("state", str(proj)).stdout)
+            rev1 = st["pages"]["p01"]["revision"]
+
+            real_read_wait = board_wait.read_wait_snapshot
+            injected_task_id = {}
+            call_count = 0
+
+            def racing_read_wait(*args, **kwargs):
+                nonlocal call_count
+                call_count += 1
+                snap = real_read_wait(*args, **kwargs)
+                if call_count == 1:
+                    # Simulate a concurrent browser feedback write landing between read and stat update
+                    fb = board_store.commit(
+                        proj,
+                        {
+                            "op": "feedback",
+                            "operation_id": "op_toctou_race",
+                            "scope": "page",
+                            "pages": {"p01": {"revision": rev1, "feedback": "Concurrent wake task"}},
+                        },
+                        browser=True,
+                    )
+                    injected_task_id["id"] = fb["task_id"]
+                return snap
+
+            with patch.object(board_wait, "read_wait_snapshot", side_effect=racing_read_wait):
+                evt = board_wait.wait_for_board_event(
+                    proj,
+                    session_id="sess_toctou",
+                    timeout_ms=600,
+                    poll_ms=20,
+                )
+            self.assertEqual(evt["event"], "task", f"Waiter missed concurrent wakeup during read: {evt}")
+            self.assertEqual(evt["task"]["task_id"], injected_task_id["id"])
+
+    def test_state_handles_missing_or_damaged_historical_revision_without_swallowing_other_errors(self):
+        import shutil
+        from unittest.mock import patch
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        import board_store
+
+        with tempfile.TemporaryDirectory() as raw:
+            proj = Path(raw) / "missing-rev-enrich"
+            self.assertEqual(_run_cli("init", str(proj), "--title", "Enrich Fallback").returncode, 0)
+            st0 = json.loads(_run_cli("state", str(proj)).stdout)
+            rev1 = st0["pages"]["p01"]["revision"]
+
+            # Create a pending feedback task referencing rev1, then advance head so rev1 is historical
+            _, fb = _run_store(
+                proj,
+                {
+                    "op": "feedback",
+                    "operation_id": "op_hist_fb",
+                    "scope": "page",
+                    "pages": {"p01": {"revision": rev1, "feedback": "Polish layout"}},
+                },
+                browser=True,
+            )
+            tid = fb["task_id"]
+
+            # 1) Remove page.svg inside rev1 -> FileNotFoundError path
+            rev1_dir = proj / "_internal" / "store" / "revisions" / rev1
+            (rev1_dir / "page.svg").unlink()
+            res_missing_svg = _run_cli("state", str(proj))
+            self.assertEqual(res_missing_svg.returncode, 0, res_missing_svg.stdout + res_missing_svg.stderr)
+            st_missing_svg = json.loads(res_missing_svg.stdout)
+            hc1 = st_missing_svg["tasks"][tid]["pages"]["p01"]["human_changes"]
+            self.assertFalse(hc1["has_changes"])
+            self.assertEqual(hc1["target_revision"], rev1)
+
+            # 2) Remove entire rev1 directory -> StoreError("damaged_revision") path
+            shutil.rmtree(rev1_dir)
+            res_missing_dir = _run_cli("state", str(proj))
+            self.assertEqual(res_missing_dir.returncode, 0, res_missing_dir.stdout + res_missing_dir.stderr)
+            st_missing_dir = json.loads(res_missing_dir.stdout)
+            hc2 = st_missing_dir["tasks"][tid]["pages"]["p01"]["human_changes"]
+            self.assertFalse(hc2["has_changes"])
+            self.assertEqual(hc2["target_revision"], rev1)
+
+            # 3) Unrelated StoreError MUST NOT be swallowed
+            with patch.object(
+                board_store,
+                "summarize_human_changes",
+                side_effect=board_store.StoreError("lock_timeout", "simulated unrelated failure"),
+            ):
+                with self.assertRaises(board_store.StoreError) as ctx:
+                    board_store.commit(proj, {"op": "state"})
+                self.assertEqual(ctx.exception.code, "lock_timeout")
+
 
 
 

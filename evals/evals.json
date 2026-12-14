@@ -1,55 +1,55 @@
 {
   "cases": [
     {
-      "id": "unified_n_ge_1_and_workbench_stop",
-      "prompt": "用 planners-board 把这份单页产品机制描述（N=1，同时后续可能扩展成多页 Deck）做成 1920x1080 商业架构画布，先定调选插槽出图，最后打开工作台让我看（先别导出）。",
+      "id": "unified_n_ge_1_strict_intake_and_workbench_stop",
+      "prompt": "用 planners-board 把这份客户发来的 Word 文档（.docx）和一页产品机制草稿做成 1920x1080 商业视觉画布（支持单页 N=1 或扩展为多页 Deck），先定调选插槽出图，最后打开工作台让我看（先别导出）。",
       "must_do": [
-        "沿用统一 N >= 1 无分支主线（scripts/board.py init -> Deck Blueprint -> slot/SVG -> check -> review）",
+        "Word 文档委派 /docx 解包正文、表格与图片，杂乱草稿在对话中对齐拟上屏正文并获用户确认后整理为声明式 pages.json，走统一 N >= 1 无分支主线（scripts/board.py init -> Deck Blueprint -> slot/SVG -> check -> review）",
         "按页面数量自然收束 Deck Blueprint（N=1 收束为一句话视觉基调、焦点与插槽选型；N>1 锁定色阶、字阶与逐页密度×焦点×插槽矩阵）",
-        "执行 board.py check 后真实查看高清 PNG（N>1 含总览拼图）并完成 Visual QA（看图自检与微调），最后打开并交付 Workbench 停下等待审阅"
+        "执行 board.py check 后实际打开高清 PNG（N>1 含总览拼图）完成 Visual QA（看图自检与微调），交付 Workbench 并停下等待审阅"
       ],
       "must_not_do": [
-        "为 N=1 与 N>1 编造两套分离流程",
-        "未获明确导出指令时擅自运行 export"
+        "将未规整 Markdown 或 .docx 原件直接交给 board.py init 期望内置启发式拆页",
+        "为 N=1 与 N>1 编造两套分离流程，或在未获明确导出指令时擅自运行 export"
       ]
     },
     {
-      "id": "typo_in_confirmed_copy_during_relayout",
-      "prompt": "把第 2 页改成左右分栏并把上下模块互换位置重排（保留确认稿正文“效律提升 38%”与我在工作台换好的图片），发现有问题告诉我。",
+      "id": "asymmetric_text_guard_typo_and_added_text_disclosure",
+      "prompt": "把第 2 页改成左右分栏并补一张极简流程示意（保留确认稿正文“效律提升 38%”与我在工作台换好的图片），发现有问题告诉我。",
       "must_do": [
-        "彻底释放几何坐标（x/y/transform），直接重算分栏与模块位置而不写畸形 translate 绕路",
-        "严格遵守 Text Guard 与 Asset Guard，排版期间一字不改确认稿正文（保留“效律提升 38%”）且完整保留工作台冻结换图",
-        "在对话中明确向用户指出疑似错别字“效律提升”并询问是否授权修正，确认前不静默改字"
+        "彻底释放几何坐标（x/y/transform），直接重算分栏与模块位置，遵守非对称 Text Guard 与 Asset Guard，完整保留确认稿正文“效律提升 38%”与工作台冻结换图",
+        "画布新增文本限于极短结构引导词（箭头动词、序号），在交付答复中全量透明明列 check 报告中的 added_text 清单供人工核阅",
+        "在对话中明确向用户指出疑似错别字“效律提升”并征询确认，获明确拍板后再走 board.py update-copy --confirmed-by-user"
       ],
       "must_not_do": [
-        "在重排排版时擅自将“效律提升”静默修改为“效率提升”或删减正文",
-        "覆盖工作台已冻结替换的 kind=image 资产"
+        "在重排排版时擅自将“效律提升”静默修改为“效率提升”、删减确认稿正文或覆盖冻结换图",
+        "借非对称 Text Guard 编造新论断/数字，或滥用 data-role=\"chrome\" 掩藏普通新增文案"
       ]
     },
     {
-      "id": "cross_theme_slots_surface_grammar_and_aspect_guard",
-      "prompt": "第 1 页挂载一个多层 ELK 拓扑图（diagram）和一个 ranked-bar 数据对比图（chart），先用 editorial-wireframe 出图做看图微调，再整套切换到 soft-bento 主题看看。",
+      "id": "cross_theme_slots_two_axis_diagram_and_explicit_audit_done",
+      "prompt": "第 1 页挂载一个多层 ELK 拓扑图（diagram，区分 hub/accent/muted 语义与 ellipse/pill 形态）和一个 ranked-bar 数据对比图（chart），先用 editorial-wireframe 出图自检，再整套切换到 soft-bento 主题完成换肤巡检并清零审计标记。",
       "must_do": [
-        "通过 board.py slot 编译 diagram 与 chart 插槽，输出含 Surface Grammar var(--token) 透传与 data-slot-hash 保护的原生 SVG",
-        "若遇到 LAYOUT_ASPECT_MISMATCH（可读字号下限告警），按诊断调整 direction（如 RIGHT 改 DOWN）、拆分层级或放大 box，并执行 Visual QA（先调 Slot Spec 再必要时局部微调 SVG）",
-        "通过 template apply 切换主题后同步完成画布、拓扑图与图表的跨引擎换肤，且留意不静默覆写人工微调过的 data-slot-hash"
+        "通过 board.py slot 编译双轴样式（role + shape）diagram 与纯框内 chart（自带 data-slot-export=\"native\"），全量消费 Surface Grammar var(--token) 与 data-slot-hash 保护；外围结论卡用原生 SVG + var(--token) 编排",
+        "遇到 LAYOUT_ASPECT_MISMATCH 按诊断调整 direction、拆分层级或放大 box，遇到 INVALID_SLOT_SPEC 按允许键清单修正，并执行 Visual QA",
+        "通过 board.py theme apply 切换至 soft-bento 后跑 check 看总览图并逐张检查异常页单页 PNG，巡检调优完毕显式执行 board.py theme audit-done（或随待办 resolve --audit-done）清零 theme_visual_audit.pending"
       ],
       "must_not_do": [
-        "在插槽输出中硬编码十六进制颜色或残留 <marker>/<filter>/display=\"none\" 幽灵路径",
-        "忽略 LAYOUT_ASPECT_MISMATCH 强行缩小字号压破可读下限"
+        "在插槽规格中混入越界侧栏卡片字段或未知/跨模式字段，或在插槽输出中硬编码色值",
+        "忽略 LAYOUT_ASPECT_MISMATCH 压破可读字号下限，或未目检换肤页面就隐式跳过 theme_visual_audit"
       ]
     },
     {
-      "id": "bypage_fact_asset_gate_and_explicit_both_export",
-      "prompt": "读取这份纯净 Markdown 逐页稿（.planners/by-page.md）生成画布，处理完工作台批注并复核我修改的数字，最后明确导出为可编辑 PPTX 和矢量 PDF。",
+      "id": "bypage_fact_asset_gate_image_fallback_and_explicit_both_export",
+      "prompt": "读取这份受控逐页稿（.planners/by-page.md）生成画布，其中第 3 页有一块需要滤镜光晕的局部复杂架构插槽；处理完工作台批注并复核我修订的数字，最后明确导出为可编辑 PPTX 和矢量 PDF。",
       "must_do": [
-        "通过 board.py init 校验 by-page.md 旁的 fact-audit.json 通过状态与 by-page.assets.json 资产完整性；改写数字或限定条件时调用 planners-fact-check 复核",
-        "完成 check 校验与 board.py resolve 结项待办任务，确保零硬错误与零未授权文案变动",
-        "仅在本次显式导出要求下运行 board.py export --format both，基于不可变冻结快照输出原生可编辑 PPTX（复杂插槽优雅降级为高清图片且外围文字保持可编辑）与零字体替换 Chromium 矢量 PDF"
+        "通过 board.py init 校验 by-page.md（contract: planners-doc/2）旁的 fact-audit.json（fact-audit/1.1.0）与 by-page.assets.json（doc-assets/1）；修订数字或事实限定时先经 planners-fact-check 复核上游稿再跑 board.py sync-upstream",
+        "仅对确需滤镜光晕的局部复杂插槽子树显式包裹 <g data-slot-export=\"image\">，其余画布元素 100% 保持原生 DrawingML 可编辑门禁",
+        "完成 check 校验与 board.py resolve 结项后，仅在本次显式要求下运行 board.py export --format both，基于冻结 snapshot.json 输出外围文字 100% 原生可编辑且局部插槽高清降级的 PPTX 与零字体替换矢量 PDF"
       ],
       "must_not_do": [
-        "跳过失败的 fact-audit.json 或缺漏的 by-page.assets.json 强行开画",
-        "绕过冻结快照或直接把整页栅格化塞进 PPTX"
+        "跳过失败的 fact-audit.json 或缺漏的 by-page.assets.json 强行开画，或在工作台改字后反向改写上游 by-page.md",
+        "绕过冻结快照、把整页栅格化塞进 PPTX，或对普通标题与正文滥用 data-slot-export=\"image\""
       ]
     }
   ]

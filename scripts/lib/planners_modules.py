@@ -1,4 +1,4 @@
-"""只读公共模组解析器（planners-review-core 与 planners-fact-check）。"""
+"""只读公共模组解析器（planners-review-core 与 planners-fact-check；可选 planners-note）。"""
 from __future__ import annotations
 
 import os
@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 CHECK_REQUIRED_MODULES: tuple[str, ...] = ("planners-review-core", "planners-fact-check")
-CHECK_OPTIONAL_MODULES: tuple[str, ...] = ()
+CHECK_OPTIONAL_MODULES: tuple[str, ...] = ("planners-note",)
 
 # === CANONICAL PLANNERS-MODULES ENGINE (DO NOT EDIT PER-SKILL) ===
 REPO_OWNER = "thePlannerIvan"

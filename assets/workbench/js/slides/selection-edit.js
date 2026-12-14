@@ -52,22 +52,80 @@ function extractTextState(el) {
   return { isMulti: false, lines: [el.textContent || ''], text: el.textContent || '' };
 }
 
+function parseFloatPrefix(raw) {
+  if (raw === null || raw === undefined) return NaN;
+  const m = String(raw).match(/^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))/);
+  if (!m) return NaN;
+  const val = parseFloat(m[1]);
+  return Number.isFinite(val) ? val : NaN;
+}
+
+function parseInlineStyleDecls(styleText) {
+  const decls = [];
+  for (const piece of String(styleText || '').split(';')) {
+    const part = piece.trim();
+    if (!part) continue;
+    const colon = part.indexOf(':');
+    if (colon <= 0) {
+      decls.push({ key: null, raw: part, value: '' });
+      continue;
+    }
+    const prop = part.slice(0, colon).trim();
+    const key = prop.startsWith('--') ? prop : prop.toLowerCase();
+    const value = part.slice(colon + 1).trim();
+    decls.push({ key, prop, value, raw: part });
+  }
+  return decls;
+}
+
+function readInlineStyleProp(el, propName) {
+  if (!el) return null;
+  const target = propName.startsWith('--') ? propName : propName.toLowerCase();
+  let found = null;
+  for (const decl of parseInlineStyleDecls(el.getAttribute('style'))) {
+    if (decl.key === target && decl.value) found = decl.value;
+  }
+  return found;
+}
+
+function stripInlineStyleProp(el, propName) {
+  if (!el) return;
+  const raw = el.getAttribute('style');
+  if (!raw) return;
+  const target = propName.startsWith('--') ? propName : propName.toLowerCase();
+  const kept = parseInlineStyleDecls(raw)
+    .filter(decl => decl.key !== target)
+    .map(decl => decl.raw);
+  if (kept.length) el.setAttribute('style', kept.join('; '));
+  else el.removeAttribute('style');
+}
+
+function resolveDomFontSizeForDy(el, tspans) {
+  for (const target of [el, ...(tspans || [])]) {
+    const inlineVal = parseFloatPrefix(readInlineStyleProp(target, 'font-size'));
+    if (Number.isFinite(inlineVal) && inlineVal > 0) return inlineVal;
+    const attrVal = parseFloatPrefix(target.getAttribute('font-size'));
+    if (Number.isFinite(attrVal) && attrVal > 0) return attrVal;
+  }
+  return 18;
+}
+
 function resolveDomDyStep(el, tspans) {
   for (let i = tspans.length - 1; i >= 0; i--) {
-    const rawDy = tspans[i].getAttribute('dy');
+    const rawDy = (tspans[i].getAttribute('dy') || '').trim();
     if (rawDy) {
-      const val = parseFloat(rawDy);
+      const val = parseFloatPrefix(rawDy);
       if (Number.isFinite(val) && val > 0) return rawDy;
     }
   }
   if (tspans.length >= 2) {
-    const y1 = parseFloat(tspans[tspans.length - 2].getAttribute('y') || 'NaN');
-    const y2 = parseFloat(tspans[tspans.length - 1].getAttribute('y') || 'NaN');
+    const y1 = parseFloatPrefix(tspans[tspans.length - 2].getAttribute('y'));
+    const y2 = parseFloatPrefix(tspans[tspans.length - 1].getAttribute('y'));
     if (Number.isFinite(y1) && Number.isFinite(y2) && y2 > y1) {
       return String(Math.round((y2 - y1) * 100) / 100);
     }
   }
-  return String(Math.round(readFontSize(el) * 1.35 * 100) / 100);
+  return String(Math.round(resolveDomFontSizeForDy(el, tspans) * 1.35 * 100) / 100);
 }
 
 function applyTextToDom(el, newText, lines) {
@@ -114,14 +172,13 @@ function applyTextToDom(el, newText, lines) {
 }
 
 function readFontSize(el) {
-  const attr = el.getAttribute('font-size');
-  if (attr && !isNaN(parseFloat(attr))) return Math.round(parseFloat(attr));
-  const style = el.getAttribute('style') || '';
-  const m = style.match(/font-size\s*:\s*([0-9.]+)/i);
-  if (m) return Math.round(parseFloat(m[1]));
+  const inlineVal = parseFloatPrefix(readInlineStyleProp(el, 'font-size'));
+  if (Number.isFinite(inlineVal) && inlineVal > 0) return Math.round(inlineVal);
+  const attrVal = parseFloatPrefix(el.getAttribute('font-size'));
+  if (Number.isFinite(attrVal) && attrVal > 0) return Math.round(attrVal);
   try {
-    const comp = window.getComputedStyle(el).fontSize;
-    if (comp && !isNaN(parseFloat(comp))) return Math.round(parseFloat(comp));
+    const comp = parseFloatPrefix(window.getComputedStyle(el).fontSize);
+    if (Number.isFinite(comp) && comp > 0) return Math.round(comp);
   } catch (e) {}
   return 24;
 }
@@ -129,11 +186,13 @@ function readFontSize(el) {
 function applyFontSizeToDom(el, fs) {
   const val = String(Math.round(fs));
   el.setAttribute('font-size', val);
-  const st = el.getAttribute('style');
-  if (st && /font-size/i.test(st)) {
-    el.setAttribute('style', st.replace(/font-size\s*:\s*[^;]+/i, 'font-size:' + val + 'px'));
-  }
-  el.querySelectorAll(':scope > tspan[font-size]').forEach(t => t.setAttribute('font-size', val));
+  stripInlineStyleProp(el, 'font-size');
+  el.querySelectorAll(':scope > tspan').forEach(t => {
+    if (t.hasAttribute('font-size') || readInlineStyleProp(t, 'font-size')) {
+      t.setAttribute('font-size', val);
+      stripInlineStyleProp(t, 'font-size');
+    }
+  });
 }
 
 function normalizeFontWeight(raw) {
@@ -145,11 +204,10 @@ function normalizeFontWeight(raw) {
 }
 
 function readFontWeight(el) {
+  const inlineVal = readInlineStyleProp(el, 'font-weight');
+  if (inlineVal) return normalizeFontWeight(inlineVal);
   const attr = el.getAttribute('font-weight');
   if (attr) return normalizeFontWeight(attr);
-  const style = el.getAttribute('style') || '';
-  const m = style.match(/font-weight\s*:\s*([^;]+)/i);
-  if (m) return normalizeFontWeight(m[1]);
   try {
     return normalizeFontWeight(window.getComputedStyle(el).fontWeight);
   } catch (e) {
@@ -165,11 +223,13 @@ function isBoldWeight(weight) {
 function applyFontWeightToDom(el, weight) {
   const val = normalizeFontWeight(weight);
   el.setAttribute('font-weight', val);
-  const st = el.getAttribute('style');
-  if (st && /font-weight/i.test(st)) {
-    el.setAttribute('style', st.replace(/font-weight\s*:\s*[^;]+/i, 'font-weight:' + val));
-  }
-  el.querySelectorAll(':scope > tspan[font-weight]').forEach(t => t.setAttribute('font-weight', val));
+  stripInlineStyleProp(el, 'font-weight');
+  el.querySelectorAll(':scope > tspan').forEach(t => {
+    if (t.hasAttribute('font-weight') || readInlineStyleProp(t, 'font-weight')) {
+      t.setAttribute('font-weight', val);
+      stripInlineStyleProp(t, 'font-weight');
+    }
+  });
 }
 
 function normalizeColorHex(raw) {
@@ -189,14 +249,10 @@ function normalizeColorHex(raw) {
 }
 
 function readFillColor(el) {
+  const inlineParsed = normalizeColorHex(readInlineStyleProp(el, 'fill'));
+  if (inlineParsed) return inlineParsed;
   const attr = normalizeColorHex(el.getAttribute('fill'));
   if (attr) return attr;
-  const style = el.getAttribute('style') || '';
-  const m = style.match(/(?:^|;)\s*fill\s*:\s*([^;]+)/i);
-  if (m) {
-    const parsed = normalizeColorHex(m[1]);
-    if (parsed) return parsed;
-  }
   try {
     const comp = normalizeColorHex(window.getComputedStyle(el).fill);
     if (comp) return comp;
@@ -207,11 +263,13 @@ function readFillColor(el) {
 function applyFillToDom(el, color) {
   const val = normalizeColorHex(color) || String(color);
   el.setAttribute('fill', val);
-  const st = el.getAttribute('style');
-  if (st && /(?:^|;)\s*fill\s*:/i.test(st)) {
-    el.setAttribute('style', st.replace(/((?:^|;)\s*)fill\s*:\s*[^;]+/i, '$1fill:' + val));
-  }
-  el.querySelectorAll(':scope > tspan[fill]').forEach(t => t.setAttribute('fill', val));
+  stripInlineStyleProp(el, 'fill');
+  el.querySelectorAll(':scope > tspan').forEach(t => {
+    if (t.hasAttribute('fill') || readInlineStyleProp(t, 'fill')) {
+      t.setAttribute('fill', val);
+      stripInlineStyleProp(t, 'fill');
+    }
+  });
 }
 
 function applyDeltaToDom(el, dx, dy) {
@@ -525,6 +583,9 @@ function collectSlidePalette() {
   }
   if (typeof activeTemplate === 'function') {
     const tpl = activeTemplate();
+    if (tpl?.tokens_css && typeof parseThemeTokens === 'function') {
+      for (const val of parseThemeTokens(tpl.tokens_css).values()) add(val);
+    }
     for (const c of tpl?.palette || []) add(c);
   }
   for (const fallback of ['#111111', '#FFFFFF', '#6B7280']) add(fallback);
@@ -804,7 +865,7 @@ function commentOnSelected() {
   pendingTargets = selectedEls.map(el => {
     const tag = el.tagName.toLowerCase();
     const text = tag === 'text' ? (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 48) : '';
-    return { review_id: el.getAttribute('data-review-id'), tag, text };
+    return { element_id: el.getAttribute('data-review-id'), tag, text };
   });
   if (pendingTargets.length === 1) {
     const first = pendingTargets[0];

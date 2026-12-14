@@ -11,7 +11,10 @@ import * as vegaLite from 'vega-lite';
 import { loadTheme } from './theme.mjs';
 import {
   ReadabilityError,
+  SlotSpecError,
+  assertAllowedKeys,
   computeSlotHash,
+  defaultSlotBox,
   esc,
   estimateTextPx,
   isMainEntry,
@@ -19,6 +22,8 @@ import {
   readabilityFloor,
   runSlotCli,
   serializeXmlNode,
+  validateBox,
+  validateCanvas,
   wrapSlotLines,
 } from './slot_utils.mjs';
 
@@ -26,6 +31,137 @@ const ZERO_AREA_PATH_RE = /^M[-+]?[\d.]+,[-+]?[\d.]+(?:[hHvV]0)+[zZ]?$/;
 const CONTINUOUS_AXIS_RE = /for a (?:linear|log|pow|sqrt|symlog|time|utc) scale/i;
 const ISO_DATE_RE = /^\d{4}-\d{2}(?:-\d{2}(?:[T\s]\d{2}:\d{2}.*)?)?$/;
 const GENERIC_FONTS = new Set(['sans-serif', 'serif', 'monospace', 'system-ui', 'arial', 'helvetica']);
+
+const CHART_KINDS = ['ranked-bar', 'line', 'stacked-bar', 'grouped-bar', 'quadrant'];
+
+const COMMON_TOP_KEYS = [
+  'slot_id',
+  'engine',
+  'kind',
+  'density',
+  'box',
+  'canvas',
+  'data',
+  'xTitle',
+  'tickFontSize',
+  'titleFontSize',
+  'valueFontSize',
+  'highlight',
+];
+
+const KIND_EXTRA_KEYS = {
+  'ranked-bar': ['unit', 'xMax', 'labelFontSize', 'labelLimit'],
+  line: ['unit', 'yTitle', 'yMin', 'yMax', 'xType', 'xFormat', 'seriesName', 'seriesHighlight', 'rightPadding'],
+  'stacked-bar': ['unit', 'yTitle', 'yMax', 'labelFontSize', 'normalized'],
+  'grouped-bar': ['unit', 'yTitle', 'yMax', 'labelFontSize'],
+  quadrant: ['yTitle', 'xMin', 'xMax', 'yMin', 'yMax', 'xMid', 'yMid', 'quadFontSize', 'quadrantLabels'],
+};
+
+const ALLOWED_TOP_KEYS = Object.fromEntries(
+  CHART_KINDS.map((k) => [k, new Set([...COMMON_TOP_KEYS, ...KIND_EXTRA_KEYS[k]])])
+);
+
+const ALLOWED_ROW_KEYS = {
+  'ranked-bar': new Set(['label', 'value', 'highlight']),
+  line: new Set(['x', 'label', 'period', 'date', 't', 'value', 'series', 'category', 'group', 'highlight']),
+  'stacked-bar': new Set(['category', 'label', 'x', 'series', 'categoryGroup', 'group', 'value', 'highlight']),
+  'grouped-bar': new Set(['category', 'label', 'x', 'series', 'categoryGroup', 'group', 'value', 'highlight']),
+  quadrant: new Set(['label', 'x', 'y', 'size', 'highlight']),
+};
+
+function kindKeyHints(currentKind) {
+  const hints = {};
+  for (const otherKind of CHART_KINDS) {
+    if (otherKind === currentKind) continue;
+    for (const k of KIND_EXTRA_KEYS[otherKind]) {
+      if (ALLOWED_TOP_KEYS[currentKind].has(k)) continue;
+      if (!hints[k]) hints[k] = [];
+      hints[k].push(otherKind);
+    }
+  }
+  return Object.fromEntries(
+    Object.entries(hints).map(([k, kinds]) => [k, `only supported by chart kind: ${kinds.join(', ')}`])
+  );
+}
+
+function validateChartSpec(spec) {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+    throw new SlotSpecError('Chart Slot Spec must be a JSON object.');
+  }
+  if ('verdictRail' in spec && spec.verdictRail !== undefined) {
+    throw new SlotSpecError(
+      'verdictRail has been retired in v2.0: chart slots stay strictly inside spec.box. Author sidebar or takeaway cards in native SVG using var(--token) styles.',
+      { retired_key: 'verdictRail' }
+    );
+  }
+  if (spec.engine !== undefined && spec.engine !== 'chart') {
+    throw new SlotSpecError(`Invalid engine '${spec.engine}' for chart slot; expected 'chart'.`, {
+      path: 'spec.engine',
+    });
+  }
+  if (spec.density !== undefined && spec.density !== '读' && spec.density !== '讲') {
+    throw new SlotSpecError(`Invalid density '${spec.density}'; allowed values: ['读', '讲'].`, {
+      path: 'spec.density',
+    });
+  }
+  const kind = spec.kind || 'ranked-bar';
+  if (!CHART_KINDS.includes(kind)) {
+    throw new SlotSpecError(
+      `Unsupported chart kind: '${kind}'. Allowed kinds: [${CHART_KINDS.join(', ')}].`,
+      { kind, allowed_kinds: CHART_KINDS }
+    );
+  }
+
+  assertAllowedKeys(spec, ALLOWED_TOP_KEYS[kind], `chart spec (kind='${kind}')`, kindKeyHints(kind));
+
+  if (spec.box !== undefined) validateBox(spec.box, 'spec.box');
+  if (spec.canvas !== undefined) validateCanvas(spec.canvas, 'spec.canvas');
+
+  if (!Array.isArray(spec.data)) {
+    throw new SlotSpecError("Chart spec requires a 'data' array.", { path: 'spec.data' });
+  }
+  const rowAllowed = ALLOWED_ROW_KEYS[kind];
+  for (let i = 0; i < spec.data.length; i++) {
+    assertAllowedKeys(spec.data[i], rowAllowed, `spec.data[${i}] (kind='${kind}')`);
+  }
+
+  if (kind === 'line' && spec.xType !== undefined) {
+    const validXTypes = ['quantitative', 'temporal', 'ordinal'];
+    if (!validXTypes.includes(spec.xType)) {
+      throw new SlotSpecError(
+        `Invalid xType '${spec.xType}' for line chart. Allowed values: [${validXTypes.join(', ')}].`,
+        { path: 'spec.xType', allowed_values: validXTypes }
+      );
+    }
+  }
+
+  if (kind === 'quadrant' && spec.quadrantLabels !== undefined) {
+    const qRaw = spec.quadrantLabels;
+    if (Array.isArray(qRaw)) {
+      if (qRaw.length > 4 || qRaw.some((v) => v !== null && v !== undefined && typeof v !== 'string')) {
+        throw new SlotSpecError(
+          'spec.quadrantLabels array must have at most 4 string labels in visual reading order [tl, tr, bl, br].',
+          { path: 'spec.quadrantLabels', allowed_keys: ['tl', 'tr', 'bl', 'br'] }
+        );
+      }
+    } else if (qRaw && typeof qRaw === 'object') {
+      assertAllowedKeys(qRaw, new Set(['tl', 'tr', 'bl', 'br']), 'spec.quadrantLabels');
+    } else {
+      throw new SlotSpecError(
+        'spec.quadrantLabels must be an object {tl, tr, bl, br} or an array [tl, tr, bl, br].',
+        { path: 'spec.quadrantLabels', allowed_keys: ['tl', 'tr', 'bl', 'br'] }
+      );
+    }
+  }
+
+  return kind;
+}
+
+function matchesHighlight(name, highlightSpec) {
+  if (highlightSpec === undefined || highlightSpec === null || highlightSpec === '') return false;
+  if (Array.isArray(highlightSpec)) return highlightSpec.includes(name);
+  return name === highlightSpec;
+}
 
 function validateChartBoxAndFonts(box, plotW, plotH, fontCandidates, floor) {
   if (plotW < 120 || plotH < 80) {
@@ -56,7 +192,7 @@ function validateChartBoxAndFonts(box, plotW, plotH, fontCandidates, floor) {
   }
 }
 
-function baseChartConfig(mode) {
+function baseChartConfig(theme) {
   return {
     font: 'var(--font-sans)',
     lineBreak: '\n',
@@ -66,7 +202,7 @@ function baseChartConfig(mode) {
       domainColor: 'var(--line-soft)',
       domainWidth: 1,
       gridColor: 'var(--line-soft)',
-      gridOpacity: mode === 'dark-cockpit' ? 0.35 : 0.6,
+      gridOpacity: theme.gridOpacity,
       tickColor: 'var(--line-soft)',
       labelColor: 'var(--ink-2)',
       titleColor: 'var(--ink-3)',
@@ -74,10 +210,102 @@ function baseChartConfig(mode) {
   };
 }
 
-function buildRankedBarSpec(spec, theme, floor) {
-  const box = spec.box || { x: 96, y: 260, width: 1080, height: 640 };
-  const mode = theme.surfaceMode;
-  const cornerRadius = mode === 'wireframe' ? 0 : mode === 'bento' ? 10 : 6;
+function quantAxis({
+  title = null,
+  titleFontSize = 16,
+  tickFontSize = 16,
+  grid = true,
+  domain = false,
+  format = undefined,
+  labelPadding = 10,
+  titlePadding = 12,
+}) {
+  const axis = {
+    title,
+    labelFont: 'var(--font-num)',
+    labelFontSize: tickFontSize,
+    labelPadding,
+    grid,
+    tickCount: 5,
+    ticks: false,
+    domain,
+  };
+  if (grid) axis.gridDash = [4, 4];
+  if (title) {
+    axis.titleFont = 'var(--font-sans)';
+    axis.titleFontSize = titleFontSize;
+    axis.titlePadding = titlePadding;
+  }
+  if (format !== undefined) axis.format = format;
+  return axis;
+}
+
+function categoryXAxis({ title = null, titleFontSize = 16, labelFontSize = 18 }) {
+  return {
+    title,
+    titleFont: 'var(--font-sans)',
+    titleFontSize,
+    titlePadding: 14,
+    labelFont: 'var(--font-sans)',
+    labelFontSize,
+    labelFontWeight: 600,
+    labelColor: 'var(--ink)',
+    labelAngle: 0,
+    labelPadding: 14,
+    ticks: false,
+    domain: true,
+  };
+}
+
+function wrapCategories(rawRows, boxWidth, labelFontSize) {
+  const rawCats = [];
+  for (const d of rawRows) {
+    const cat = String(d.category ?? d.label ?? d.x ?? '').trim();
+    if (!rawCats.includes(cat)) rawCats.push(cat);
+  }
+  const catMaxW = Math.max(96, Math.floor((boxWidth - 130) / Math.max(1, rawCats.length)) - 18);
+  const catWrapMap = new Map(
+    rawCats.map((cat) => [cat, wrapSlotLines(cat, catMaxW, labelFontSize, 2).join('\n')])
+  );
+  const hasWrappedCat = [...catWrapMap.values()].some((v) => v.includes('\n'));
+  return { rawCats, catWrapMap, hasWrappedCat };
+}
+
+function buildSeriesPalette(rawRows, spec) {
+  const uniqueSeries = [];
+  const rowHighlightedSeries = new Set();
+  for (const row of rawRows) {
+    const s = String(row.series ?? row.categoryGroup ?? row.group ?? '系列').trim() || '系列';
+    if (!uniqueSeries.includes(s)) uniqueSeries.push(s);
+    if (row.highlight) rowHighlightedSeries.add(s);
+  }
+  const focusSeriesSet = new Set();
+  for (const s of uniqueSeries) {
+    if (matchesHighlight(s, spec.highlight) || rowHighlightedSeries.has(s)) {
+      focusSeriesSet.add(s);
+    }
+  }
+  if (focusSeriesSet.size === 0 && uniqueSeries.length > 0) {
+    focusSeriesSet.add(uniqueSeries[uniqueSeries.length - 1]);
+  }
+  const neutrals = ['var(--ink)', 'var(--ink-3)', 'var(--line-soft)', 'var(--surface-muted)'];
+  let nIdx = 0;
+  const colorRange = uniqueSeries.map((s) => {
+    if (focusSeriesSet.has(s)) return 'var(--accent)';
+    const c = neutrals[nIdx % neutrals.length];
+    nIdx += 1;
+    return c;
+  });
+  const textRange = colorRange.map((fill) => {
+    if (fill === 'var(--accent)') return 'var(--accent-ink)';
+    if (fill === 'var(--ink)' || fill === 'var(--ink-3)') return 'var(--surface)';
+    return 'var(--ink)';
+  });
+  return { uniqueSeries, focusSeriesSet, colorRange, textRange };
+}
+
+function buildRankedBarSpec(spec, theme, floor, box) {
+  const cornerRadius = theme.barRadius;
   const labelFontSize = spec.labelFontSize ?? 20;
   const tickFontSize = spec.tickFontSize ?? 16;
   const titleFontSize = spec.titleFontSize ?? 16;
@@ -92,18 +320,21 @@ function buildRankedBarSpec(spec, theme, floor) {
       rawLabel,
       label: wrappedLines.join('\n'),
       _maxLinePx: Math.max(...wrappedLines.map((ln) => estimateTextPx(ln, labelFontSize)), 0),
-      isFocus: Boolean(d.highlight || rawLabel === spec.highlight),
+      _maxVegaLinePx: Math.max(...wrappedLines.map((ln) => ln.length * labelFontSize * 0.8), 0),
+      isFocus: Boolean(d.highlight) || matchesHighlight(rawLabel, spec.highlight),
       valueLabel: `${d.value}${spec.unit || ''}`,
     };
   });
-  const estLabelPx = Math.max(...rows.map((r) => r._maxLinePx), 160) + 46;
+  const estLabelPx = Math.max(
+    Math.max(...rows.map((r) => r._maxLinePx), 160) + 46,
+    Math.max(...rows.map((r) => r._maxVegaLinePx), 0) + 28
+  );
   const leftReserved = Math.min(Math.round(estLabelPx), Math.round(box.width * 0.45));
   const plotW = box.width - leftReserved - 34;
   const plotH = box.height - 80;
 
   const fontCandidates = [labelFontSize, tickFontSize, valueFontSize];
   if (spec.xTitle) fontCandidates.push(titleFontSize);
-  if (spec.verdictRail) fontCandidates.push(15, 20, 17);
   validateChartBoxAndFonts(box, plotW, plotH, fontCandidates, floor);
 
   const maxVal = Math.max(...rows.map((r) => Number(r.value) || 0), 1);
@@ -116,7 +347,7 @@ function buildRankedBarSpec(spec, theme, floor) {
     width: plotW,
     height: plotH,
     data: { values: rows },
-    config: baseChartConfig(mode),
+    config: baseChartConfig(theme),
     encoding: {
       y: {
         field: 'label',
@@ -138,19 +369,14 @@ function buildRankedBarSpec(spec, theme, floor) {
         field: 'value',
         type: 'quantitative',
         scale: { domain: [0, xMax] },
-        axis: {
+        axis: quantAxis({
           title: spec.xTitle || null,
-          titleFont: 'var(--font-sans)',
           titleFontSize,
-          titlePadding: 14,
-          labelFont: 'var(--font-num)',
-          labelFontSize: tickFontSize,
+          tickFontSize,
           grid: true,
-          gridDash: [4, 4],
-          tickCount: 5,
-          ticks: false,
           domain: true,
-        },
+          titlePadding: 14,
+        }),
       },
     },
     layer: [
@@ -189,32 +415,35 @@ function buildRankedBarSpec(spec, theme, floor) {
   };
 }
 
-function buildLineSpec(spec, theme, floor) {
-  const box = spec.box || { x: 96, y: 260, width: 1080, height: 640 };
-  const mode = theme.surfaceMode;
+function buildLineSpec(spec, theme, floor, box) {
   const tickFontSize = spec.tickFontSize ?? 16;
   const titleFontSize = spec.titleFontSize ?? 16;
   const valueFontSize = spec.valueFontSize ?? 20;
 
   const fontCandidates = [tickFontSize, valueFontSize];
   if (spec.xTitle || spec.yTitle) fontCandidates.push(titleFontSize);
-  if (spec.verdictRail) fontCandidates.push(15, 20, 17);
 
   const rawRows = spec.data || [];
   const rawSeriesList = rawRows.map((d) => String(d.series ?? d.category ?? d.group ?? spec.seriesName ?? '').trim());
   const uniqueSeries = [...new Set(rawSeriesList.map((s) => s || '__default__'))];
   const isMultiSeries = uniqueSeries.length > 1 || Boolean(rawSeriesList.some(Boolean));
   const highlightTarget = spec.seriesHighlight ?? spec.highlight;
-  const hasExplicitFocus = Boolean(highlightTarget) || rawRows.some((d) => d.highlight);
+
+  const focusSeriesSet = new Set();
+  for (let i = 0; i < rawRows.length; i++) {
+    const sName = rawSeriesList[i];
+    const sKey = sName || '__default__';
+    if (Boolean(rawRows[i].highlight) || matchesHighlight(sName, highlightTarget)) {
+      focusSeriesSet.add(sKey);
+    }
+  }
+  const hasExplicitFocus = focusSeriesSet.size > 0;
 
   const rows = rawRows.map((d, idx) => {
     const xVal = d.x ?? d.label ?? d.period ?? d.date ?? d.t ?? idx;
-    const seriesName = String(d.series ?? d.category ?? d.group ?? spec.seriesName ?? '').trim();
+    const seriesName = rawSeriesList[idx];
     const seriesKey = seriesName || '__default__';
-    const isFocus = hasExplicitFocus
-      ? Boolean(d.highlight) ||
-        (Array.isArray(highlightTarget) ? highlightTarget.includes(seriesName) : seriesName === highlightTarget)
-      : uniqueSeries.length === 1;
+    const isFocus = hasExplicitFocus ? focusSeriesSet.has(seriesKey) : uniqueSeries.length === 1;
     const valNum = Number(d.value);
     const valStr = `${d.value}${spec.unit || ''}`;
     const endLabel = isMultiSeries && seriesName ? `${seriesName} · ${valStr}` : valStr;
@@ -258,10 +487,16 @@ function buildLineSpec(spec, theme, floor) {
     }
   }
 
-  const maxEndLen = Math.max(...endRows.map((r) => r.endLabel.length), 4);
+  const maxEndPx = Math.max(
+    ...endRows.map((r) => estimateTextPx(r.endLabel, valueFontSize)),
+    estimateTextPx('100%', valueFontSize)
+  );
   const rightPad =
     spec.rightPadding ??
-    Math.min(Math.max(110, Math.round(maxEndLen * valueFontSize * 0.62) + 28), Math.max(120, Math.floor(box.width * 0.34)));
+    Math.min(
+      Math.max(110, Math.ceil(maxEndPx) + 32),
+      Math.max(120, Math.floor(box.width * 0.45))
+    );
   const plotW = box.width - 96 - rightPad;
   const plotH = box.height - 84;
   validateChartBoxAndFonts(box, plotW, plotH, fontCandidates, floor);
@@ -302,11 +537,11 @@ function buildLineSpec(spec, theme, floor) {
   return {
     $schema: 'https://vega.github.io/schema/vega-lite/v5.json',
     background: 'transparent',
-    padding: { left: 12, right: rightPad, top: 16, bottom: 16 },
+    padding: { left: 12, right: 20, top: 16, bottom: 16 },
     width: plotW,
     height: plotH,
     data: { values: rows },
-    config: baseChartConfig(mode),
+    config: baseChartConfig(theme),
     encoding: {
       x: {
         field: 'xVal',
@@ -318,20 +553,13 @@ function buildLineSpec(spec, theme, floor) {
         field: 'value',
         type: 'quantitative',
         scale: { domain: yDomain },
-        axis: {
+        axis: quantAxis({
           title: spec.yTitle || null,
-          titleFont: 'var(--font-sans)',
           titleFontSize,
-          titlePadding: 12,
-          labelFont: 'var(--font-num)',
-          labelFontSize: tickFontSize,
-          labelPadding: 10,
+          tickFontSize,
           grid: true,
-          gridDash: [4, 4],
-          tickCount: 5,
-          ticks: false,
           domain: false,
-        },
+        }),
       },
     },
     layer: [
@@ -382,35 +610,8 @@ function buildLineSpec(spec, theme, floor) {
   };
 }
 
-function buildSeriesPalette(rawRows, spec) {
-  const uniqueSeries = [];
-  for (const row of rawRows) {
-    const s = String(row.series ?? row.categoryGroup ?? row.group ?? '系列').trim() || '系列';
-    if (!uniqueSeries.includes(s)) uniqueSeries.push(s);
-  }
-  const focusSeries = spec.highlight && uniqueSeries.includes(spec.highlight)
-    ? spec.highlight
-    : (uniqueSeries[uniqueSeries.length - 1] || '');
-  const neutrals = ['var(--ink)', 'var(--ink-3)', 'var(--line-soft)', 'var(--surface-muted)'];
-  let nIdx = 0;
-  const colorRange = uniqueSeries.map((s) => {
-    if (s === focusSeries) return 'var(--accent)';
-    const c = neutrals[nIdx % neutrals.length];
-    nIdx += 1;
-    return c;
-  });
-  const textRange = colorRange.map((fill) => {
-    if (fill === 'var(--accent)') return 'var(--accent-ink)';
-    if (fill === 'var(--ink)' || fill === 'var(--ink-3)') return 'var(--surface)';
-    return 'var(--ink)';
-  });
-  return { uniqueSeries, focusSeries, colorRange, textRange };
-}
-
-function buildStackedBarSpec(spec, theme, floor) {
-  const box = spec.box || { x: 96, y: 260, width: 1080, height: 640 };
-  const mode = theme.surfaceMode;
-  const cornerRadius = mode === 'wireframe' ? 0 : mode === 'bento' ? 6 : 4;
+function buildStackedBarSpec(spec, theme, floor, box) {
+  const cornerRadius = Math.round(theme.barRadius * 0.6);
   const normalized = Boolean(spec.normalized);
   const labelFontSize = spec.labelFontSize ?? 18;
   const tickFontSize = spec.tickFontSize ?? 16;
@@ -419,20 +620,10 @@ function buildStackedBarSpec(spec, theme, floor) {
 
   const fontCandidates = [labelFontSize, tickFontSize, valueFontSize];
   if (spec.xTitle || spec.yTitle) fontCandidates.push(titleFontSize);
-  if (spec.verdictRail) fontCandidates.push(15, 20, 17);
 
   const rawRows = spec.data || [];
   const { uniqueSeries, colorRange, textRange } = buildSeriesPalette(rawRows, spec);
-  const rawCats = [];
-  for (const d of rawRows) {
-    const cat = String(d.category ?? d.label ?? d.x ?? '').trim();
-    if (!rawCats.includes(cat)) rawCats.push(cat);
-  }
-  const catMaxW = Math.max(96, Math.floor((box.width - 130) / Math.max(1, rawCats.length)) - 18);
-  const catWrapMap = new Map(
-    rawCats.map((cat) => [cat, wrapSlotLines(cat, catMaxW, labelFontSize, 2).join('\n')])
-  );
-  const hasWrappedCat = [...catWrapMap.values()].some((v) => v.includes('\n'));
+  const { catWrapMap, hasWrappedCat } = wrapCategories(rawRows, box.width, labelFontSize);
 
   const totalsByCat = new Map();
   for (const d of rawRows) {
@@ -545,45 +736,27 @@ function buildStackedBarSpec(spec, theme, floor) {
     width: plotW,
     height: plotH,
     data: { values: rows },
-    config: baseChartConfig(mode),
+    config: baseChartConfig(theme),
     resolve: { scale: { color: 'independent' } },
     encoding: {
       x: {
         field: 'category',
         type: 'nominal',
         sort: null,
-        axis: {
-          title: spec.xTitle || null,
-          titleFont: 'var(--font-sans)',
-          titleFontSize,
-          titlePadding: 14,
-          labelFont: 'var(--font-sans)',
-          labelFontSize,
-          labelFontWeight: 600,
-          labelColor: 'var(--ink)',
-          labelAngle: 0,
-          labelPadding: 14,
-          ticks: false,
-          domain: true,
-        },
+        axis: categoryXAxis({ title: spec.xTitle || null, titleFontSize, labelFontSize }),
       },
       y: {
         field: 'value',
         type: 'quantitative',
         stack: normalized ? 'normalize' : 'zero',
         scale: normalized ? { domain: [0, 1] } : { domain: [0, spec.yMax ?? Math.ceil(maxTotal * 1.16)] },
-        axis: {
+        axis: quantAxis({
           title: null,
-          labelFont: 'var(--font-num)',
-          labelFontSize: tickFontSize,
-          labelPadding: 10,
-          format: normalized ? '%' : undefined,
+          tickFontSize,
           grid: true,
-          gridDash: [4, 4],
-          tickCount: 5,
-          ticks: false,
           domain: false,
-        },
+          format: normalized ? '%' : undefined,
+        }),
       },
     },
     layer: layers,
@@ -595,10 +768,8 @@ function buildStackedBarSpec(spec, theme, floor) {
   };
 }
 
-function buildGroupedBarSpec(spec, theme, floor) {
-  const box = spec.box || { x: 96, y: 260, width: 1080, height: 640 };
-  const mode = theme.surfaceMode;
-  const cornerRadius = mode === 'wireframe' ? 0 : mode === 'bento' ? 8 : 5;
+function buildGroupedBarSpec(spec, theme, floor, box) {
+  const cornerRadius = theme.barRadius;
   const labelFontSize = spec.labelFontSize ?? 18;
   const tickFontSize = spec.tickFontSize ?? 16;
   const titleFontSize = spec.titleFontSize ?? 16;
@@ -606,20 +777,10 @@ function buildGroupedBarSpec(spec, theme, floor) {
 
   const fontCandidates = [labelFontSize, tickFontSize, valueFontSize];
   if (spec.xTitle || spec.yTitle) fontCandidates.push(titleFontSize);
-  if (spec.verdictRail) fontCandidates.push(15, 20, 17);
 
   const rawRows = spec.data || [];
-  const { uniqueSeries, focusSeries, colorRange } = buildSeriesPalette(rawRows, spec);
-  const rawCats = [];
-  for (const d of rawRows) {
-    const cat = String(d.category ?? d.label ?? d.x ?? '').trim();
-    if (!rawCats.includes(cat)) rawCats.push(cat);
-  }
-  const catMaxW = Math.max(96, Math.floor((box.width - 130) / Math.max(1, rawCats.length)) - 18);
-  const catWrapMap = new Map(
-    rawCats.map((cat) => [cat, wrapSlotLines(cat, catMaxW, labelFontSize, 2).join('\n')])
-  );
-  const hasWrappedCat = [...catWrapMap.values()].some((v) => v.includes('\n'));
+  const { uniqueSeries, focusSeriesSet, colorRange } = buildSeriesPalette(rawRows, spec);
+  const { catWrapMap, hasWrappedCat } = wrapCategories(rawRows, box.width, labelFontSize);
 
   const rows = rawRows.map((d) => {
     const rawCat = String(d.category ?? d.label ?? d.x ?? '').trim();
@@ -631,7 +792,7 @@ function buildGroupedBarSpec(spec, theme, floor) {
       category,
       series,
       value: val,
-      isFocus: series === focusSeries,
+      isFocus: Boolean(d.highlight) || focusSeriesSet.has(series),
       valueLabel: `${d.value}${spec.unit || ''}`,
     };
   });
@@ -652,43 +813,20 @@ function buildGroupedBarSpec(spec, theme, floor) {
     width: plotW,
     height: plotH,
     data: { values: rows },
-    config: baseChartConfig(mode),
+    config: baseChartConfig(theme),
     encoding: {
       x: {
         field: 'category',
         type: 'nominal',
         sort: null,
-        axis: {
-          title: spec.xTitle || null,
-          titleFont: 'var(--font-sans)',
-          titleFontSize,
-          titlePadding: 14,
-          labelFont: 'var(--font-sans)',
-          labelFontSize,
-          labelFontWeight: 600,
-          labelColor: 'var(--ink)',
-          labelAngle: 0,
-          labelPadding: 14,
-          ticks: false,
-          domain: true,
-        },
+        axis: categoryXAxis({ title: spec.xTitle || null, titleFontSize, labelFontSize }),
       },
       xOffset: { field: 'series', type: 'nominal', sort: uniqueSeries },
       y: {
         field: 'value',
         type: 'quantitative',
         scale: { domain: [0, yMax] },
-        axis: {
-          title: null,
-          labelFont: 'var(--font-num)',
-          labelFontSize: tickFontSize,
-          labelPadding: 10,
-          grid: true,
-          gridDash: [4, 4],
-          tickCount: 5,
-          ticks: false,
-          domain: false,
-        },
+        axis: quantAxis({ title: null, tickFontSize, grid: true, domain: false }),
       },
     },
     layer: [
@@ -741,9 +879,7 @@ function median(values) {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-function buildQuadrantSpec(spec, theme, floor) {
-  const box = spec.box || { x: 96, y: 260, width: 1080, height: 640 };
-  const mode = theme.surfaceMode;
+function buildQuadrantSpec(spec, theme, floor, box) {
   const tickFontSize = spec.tickFontSize ?? 16;
   const titleFontSize = spec.titleFontSize ?? 16;
   const valueFontSize = spec.valueFontSize ?? 18;
@@ -751,7 +887,6 @@ function buildQuadrantSpec(spec, theme, floor) {
 
   const fontCandidates = [tickFontSize, valueFontSize, quadFontSize];
   if (spec.xTitle || spec.yTitle) fontCandidates.push(titleFontSize);
-  if (spec.verdictRail) fontCandidates.push(15, 20, 17);
 
   const yTitleH = spec.yTitle ? 28 : 0;
   const plotW = box.width - 128;
@@ -769,27 +904,30 @@ function buildQuadrantSpec(spec, theme, floor) {
   const xMid = spec.xMid ?? (xs.length ? median(xs) : (minX + maxX) / 2);
   const yMid = spec.yMid ?? (ys.length ? median(ys) : (minY + maxY) / 2);
 
-  const rows = rawRows.map((d) => ({
-    ...d,
-    x: Number(d.x) || 0,
-    y: Number(d.y) || 0,
-    sizeVal: Number(d.size) || 20,
-    isFocus: Boolean(d.highlight || d.label === spec.highlight),
-    label: String(d.label || '').trim(),
-  }));
+  const rows = rawRows.map((d) => {
+    const label = String(d.label || '').trim();
+    return {
+      ...d,
+      x: Number(d.x) || 0,
+      y: Number(d.y) || 0,
+      sizeVal: Number(d.size) || 20,
+      isFocus: Boolean(d.highlight) || matchesHighlight(label, spec.highlight),
+      label,
+    };
+  });
 
   const qRaw = spec.quadrantLabels;
-  let qLabels = { tr: '', tl: '', bl: '', br: '' };
+  let qLabels = { tl: '', tr: '', bl: '', br: '' };
   if (Array.isArray(qRaw)) {
-    qLabels = { tr: qRaw[0] || '', tl: qRaw[1] || '', bl: qRaw[2] || '', br: qRaw[3] || '' };
+    qLabels = { tl: qRaw[0] || '', tr: qRaw[1] || '', bl: qRaw[2] || '', br: qRaw[3] || '' };
   } else if (qRaw && typeof qRaw === 'object') {
-    qLabels = { tr: qRaw.tr || '', tl: qRaw.tl || '', bl: qRaw.bl || '', br: qRaw.br || '' };
+    qLabels = { tl: qRaw.tl || '', tr: qRaw.tr || '', bl: qRaw.bl || '', br: qRaw.br || '' };
   }
   const padX = (maxX - minX) * 0.03;
   const padY = (maxY - minY) * 0.05;
   const cornerRows = [
-    { qx: maxX - padX, qy: maxY - padY, text: qLabels.tr, align: 'right', baseline: 'top' },
     { qx: minX + padX, qy: maxY - padY, text: qLabels.tl, align: 'left', baseline: 'top' },
+    { qx: maxX - padX, qy: maxY - padY, text: qLabels.tr, align: 'right', baseline: 'top' },
     { qx: minX + padX, qy: minY + padY, text: qLabels.bl, align: 'left', baseline: 'bottom' },
     { qx: maxX - padX, qy: minY + padY, text: qLabels.br, align: 'right', baseline: 'bottom' },
   ].filter((q) => q.text);
@@ -797,7 +935,7 @@ function buildQuadrantSpec(spec, theme, floor) {
   const layers = [
     {
       data: { values: [{ x1: xMid, x2: maxX, y1: yMid, y2: maxY }] },
-      mark: { type: 'rect', fill: 'var(--surface-muted)', opacity: mode === 'dark-cockpit' ? 0.55 : 0.7 },
+      mark: { type: 'rect', fill: 'var(--surface-muted)', opacity: theme.quadrantTintOpacity },
       encoding: {
         x: { field: 'x1', type: 'quantitative' },
         x2: { field: 'x2' },
@@ -843,7 +981,9 @@ function buildQuadrantSpec(spec, theme, floor) {
       encoding: {
         x: { field: 'x', type: 'quantitative' },
         y: { field: 'y', type: 'quantitative' },
-        ...(hasSize ? { size: { field: 'sizeVal', type: 'quantitative', scale: { range: [180, 680] }, legend: null } } : { size: { value: 240 } }),
+        ...(hasSize
+          ? { size: { field: 'sizeVal', type: 'quantitative', scale: { range: [180, 680] }, legend: null } }
+          : { size: { value: 240 } }),
         color: {
           condition: { test: 'datum.isFocus === true', value: 'var(--accent)' },
           value: 'var(--ink-2)',
@@ -897,42 +1037,27 @@ function buildQuadrantSpec(spec, theme, floor) {
     width: plotW,
     height: plotH,
     data: { values: rows },
-    config: baseChartConfig(mode),
+    config: baseChartConfig(theme),
     encoding: {
       x: {
         field: 'x',
         type: 'quantitative',
         scale: { domain: [minX, maxX] },
-        axis: {
+        axis: quantAxis({
           title: spec.xTitle || null,
-          titleFont: 'var(--font-sans)',
           titleFontSize,
-          titlePadding: 14,
-          labelFont: 'var(--font-num)',
-          labelFontSize: tickFontSize,
-          labelPadding: 14,
+          tickFontSize,
           grid: true,
-          gridDash: [4, 4],
-          tickCount: 5,
-          ticks: false,
           domain: true,
-        },
+          labelPadding: 14,
+          titlePadding: 14,
+        }),
       },
       y: {
         field: 'y',
         type: 'quantitative',
         scale: { domain: [minY, maxY] },
-        axis: {
-          title: null,
-          labelFont: 'var(--font-num)',
-          labelFontSize: tickFontSize,
-          labelPadding: 10,
-          grid: true,
-          gridDash: [4, 4],
-          tickCount: 5,
-          ticks: false,
-          domain: true,
-        },
+        axis: quantAxis({ title: null, tickFontSize, grid: true, domain: true }),
       },
     },
     layer: layers,
@@ -1007,7 +1132,7 @@ function cleanVegaTree(node, inContinuousAxis = false, inAxisLabelGroup = false)
   return node;
 }
 
-function sanitizeVegaSvg(rawSvg, spec, theme, options = {}) {
+function sanitizeVegaSvg(rawSvg, box, theme, options = {}) {
   const vbMatch = rawSvg.match(/viewBox="0 0 ([\d.]+) ([\d.]+)"/);
   const vw = vbMatch ? parseFloat(vbMatch[1]) : 900;
   const vh = vbMatch ? parseFloat(vbMatch[2]) : 600;
@@ -1021,7 +1146,6 @@ function sanitizeVegaSvg(rawSvg, spec, theme, options = {}) {
   const cleanedRoot = cleanVegaTree(ast, false, false);
   const inner = serializeXmlNode(cleanedRoot);
 
-  const box = spec.box || { x: 96, y: 260, width: 1080, height: 640 };
   const meta = options.meta || {};
   const topOffset = Number(meta.topOffset || 0);
   const tx = box.x;
@@ -1032,14 +1156,17 @@ function sanitizeVegaSvg(rawSvg, spec, theme, options = {}) {
   if (legendItems.length > 1) {
     let lx = box.x + 14;
     const ly = box.y + 6;
-    const chipRadius = theme.surfaceMode === 'wireframe' ? 0 : 4;
-    const chips = legendItems.map((item) => {
-      const textW = estimateTextPx(item.label, 16);
-      const chip = `<rect x="${lx}" y="${ly + 3}" width="16" height="16" rx="${chipRadius}" fill="${item.color}"/>\n` +
-        `<text x="${lx + 24}" y="${ly + 17}" font-family="var(--font-sans)" font-size="16" font-weight="600" fill="var(--ink)">${esc(item.label)}</text>`;
-      lx += 24 + Math.round(textW) + 28;
-      return chip;
-    }).join('\n    ');
+    const chipRadius = Math.min(4, theme.barRadius);
+    const chips = legendItems
+      .map((item) => {
+        const textW = estimateTextPx(item.label, 16);
+        const chip =
+          `<rect x="${lx}" y="${ly + 3}" width="16" height="16" rx="${chipRadius}" fill="${item.color}"/>\n` +
+          `<text x="${lx + 24}" y="${ly + 17}" font-family="var(--font-sans)" font-size="16" font-weight="600" fill="var(--ink)">${esc(item.label)}</text>`;
+        lx += 24 + Math.round(textW) + 28;
+        return chip;
+      })
+      .join('\n    ');
     legendSvg = `<g data-chart-legend="true">\n    ${chips}\n  </g>\n  `;
   }
   let yTitleSvg = '';
@@ -1048,92 +1175,36 @@ function sanitizeVegaSvg(rawSvg, spec, theme, options = {}) {
     yTitleSvg = `<text x="${box.x + 14}" y="${yy}" font-family="var(--font-sans)" font-size="16" font-weight="600" fill="var(--ink-3)">${esc(meta.yTitle)}</text>\n  `;
   }
 
-  let railSvg = '';
-  if (spec.verdictRail) {
-    const canvasW = Number(spec.canvas?.width ?? options.canvasWidth ?? 1920);
-    const rightMargin = Math.round(canvasW * 0.05);
-    const maxRight = canvasW - rightMargin;
-    const rx = Math.min(Math.max(box.x + box.width + 48, Math.round(tx + vw + 28)), maxRight - 240);
-    const rw = maxRight - rx;
-    const ry = box.y + 8;
-    const mode = theme.surfaceMode;
-    const cardStroke = mode === 'bento' ? 'none' : mode === 'dark-cockpit' ? 'var(--line)' : 'var(--line-soft)';
-    const cardRadius = mode === 'wireframe' ? 0 : theme.radius;
-    const railTextW = Math.max(150, rw - 64);
-
-    const renderRailText = (lines, xPos, yPos, fontSize, fontWeight, fill) => {
-      if (lines.length <= 1) {
-        return `<text x="${xPos}" y="${yPos}" font-family="var(--font-sans)" font-size="${fontSize}" font-weight="${fontWeight}" fill="${fill}">${esc(lines[0] || '')}</text>`;
-      }
-      const step = Math.round(fontSize * 1.34);
-      const tspans = lines
-        .map((ln, idx) => `<tspan x="${xPos}" dy="${idx === 0 ? 0 : step}">${esc(ln)}</tspan>`)
-        .join('');
-      return `<text x="${xPos}" y="${yPos}" font-family="var(--font-sans)" font-size="${fontSize}" font-weight="${fontWeight}" fill="${fill}">${tspans}</text>`;
-    };
-
-    const heroLines = wrapSlotLines(spec.verdictRail.heroLabel || '', railTextW, 21, 2);
-    const heroTextSvg = renderRailText(heroLines, rx + 32, ry + 190, 21, '700', 'var(--ink)');
-    let bulletCursorY = ry + 260 + Math.max(0, heroLines.length - 1) * 28;
-    const bulletBlocks = [];
-    for (const pt of spec.verdictRail.points || []) {
-      const headLines = wrapSlotLines(pt.heading || '', railTextW, 20, 2);
-      const detLines = wrapSlotLines(pt.detail || '', railTextW, 17, 3);
-      const headStep = Math.round(20 * 1.34);
-      const detStep = Math.round(17 * 1.34);
-      const detY = bulletCursorY + 32 + Math.max(0, headLines.length - 1) * headStep;
-      bulletBlocks.push(`
-      <line x1="${rx + 32}" y1="${bulletCursorY - 28}" x2="${rx + rw - 32}" y2="${bulletCursorY - 28}" stroke="var(--line-soft)" stroke-width="1"/>
-      ${renderRailText(headLines, rx + 32, bulletCursorY, 20, '700', 'var(--ink)')}
-      ${renderRailText(detLines, rx + 32, detY, 17, '400', 'var(--ink-2)')}`);
-      bulletCursorY = detY + Math.max(0, detLines.length - 1) * detStep + 76;
-    }
-    const rh = Math.max(460, vh + topOffset, bulletCursorY - ry - 24);
-
-    railSvg = `
-    <g data-chart-rail="true">
-      <rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="${cardRadius}" fill="var(--surface)" ${cardStroke === 'none' ? 'stroke="none"' : `stroke="${cardStroke}" stroke-width="1.2"`}/>
-      <text x="${rx + 32}" y="${ry + 62}" font-family="var(--font-num)" font-size="15" font-weight="700" letter-spacing="0.1em" fill="var(--ink-3)">${esc(spec.verdictRail.kicker || 'KEY TAKEAWAY')}</text>
-      <text x="${rx + 32}" y="${ry + 146}" font-family="var(--font-num)" font-size="76" font-weight="800" fill="var(--accent)">${esc(spec.verdictRail.heroMetric)}</text>
-      ${heroTextSvg}
-      ${bulletBlocks.join('')}
-    </g>`;
-  }
-
   return `${legendSvg}${yTitleSvg}<g transform="translate(${tx}, ${ty})" data-vega-size="${vw}x${vh}">
     ${inner}
-  </g>${railSvg}`;
+  </g>`;
 }
+
+const CHART_BUILDERS = {
+  'ranked-bar': buildRankedBarSpec,
+  line: buildLineSpec,
+  'stacked-bar': buildStackedBarSpec,
+  'grouped-bar': buildGroupedBarSpec,
+  quadrant: buildQuadrantSpec,
+};
 
 export async function compileChartSlot(spec, themeOrPath, options = {}) {
   const t0 = performance.now();
+  const kind = validateChartSpec(spec);
   const theme = typeof themeOrPath === 'string' || !themeOrPath ? loadTheme(themeOrPath) : themeOrPath;
-  const densityMode = options.density || spec.density || '读';
+  const densityMode = options.density || spec.density || theme.densityDefault || '读';
   const floor = options.floor ?? readabilityFloor(densityMode);
-  const kind = spec.kind || 'ranked-bar';
-  let vlSpec;
-  if (kind === 'ranked-bar') {
-    vlSpec = buildRankedBarSpec(spec, theme, floor);
-  } else if (kind === 'line') {
-    vlSpec = buildLineSpec(spec, theme, floor);
-  } else if (kind === 'stacked-bar') {
-    vlSpec = buildStackedBarSpec(spec, theme, floor);
-  } else if (kind === 'grouped-bar') {
-    vlSpec = buildGroupedBarSpec(spec, theme, floor);
-  } else if (kind === 'quadrant') {
-    vlSpec = buildQuadrantSpec(spec, theme, floor);
-  } else {
-    throw new Error(`Unsupported chart kind: ${kind}`);
-  }
+  const box = spec.box || defaultSlotBox(spec, options);
+  const vlSpec = CHART_BUILDERS[kind](spec, theme, floor, box);
   const meta = vlSpec._meta || {};
   if ('_meta' in vlSpec) delete vlSpec._meta;
   const { spec: vgSpec } = vegaLite.compile(vlSpec);
   const view = new vega.View(vega.parse(vgSpec), { renderer: 'none' });
   const rawSvg = await view.toSVG();
-  const inner = sanitizeVegaSvg(rawSvg, spec, theme, { ...options, meta });
+  const inner = sanitizeVegaSvg(rawSvg, box, theme, { ...options, meta });
   const slotHash = computeSlotHash(inner);
   const ms = Math.round(performance.now() - t0);
-  const svg = `<g data-slot-id="${esc(spec.slot_id || 'chart_01')}" data-slot-engine="chart" data-slot-hash="${slotHash}" data-chart-kind="${esc(kind)}" data-theme="${esc(theme.name)}">\n  ${inner}\n</g>`;
+  const svg = `<g data-slot-id="${esc(spec.slot_id || 'chart_01')}" data-slot-engine="chart" data-slot-export="native" data-slot-hash="${slotHash}" data-chart-kind="${esc(kind)}" data-theme="${esc(theme.name)}">\n  ${inner}\n</g>`;
   return { svg, ms, theme, slotHash };
 }
 

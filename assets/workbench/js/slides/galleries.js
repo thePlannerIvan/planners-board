@@ -1,11 +1,21 @@
-/* Board template/layout gallery drawers and page image asset controls. */
+/* Board live-vector Theme and shared Golden Layout galleries plus reference-image attachment controls. */
 const galleryData = (data.gallery && Array.isArray(data.gallery.templates))
   ? data.gallery
-  : { applied_template_id: '', templates: [] };
+  : { applied_theme_id: '', applied_template_id: '', layouts: [], templates: [] };
 let layoutFilter = '';
 let uploads = 0;
 let lastDirtyProtectedSlots = [];
 let themeApplyBusy = false;
+const parsedLayoutSvgCache = new Map();
+const parsedThemeTokenCache = new Map();
+
+function themeIdOf(theme) {
+  return String(theme?.theme_id || theme?.template_id || '');
+}
+
+function appliedThemeId() {
+  return String(galleryData.applied_theme_id || galleryData.applied_template_id || '');
+}
 
 function syncDirtyProtectedSlots(audit) {
   lastDirtyProtectedSlots = Array.isArray(audit?.dirty_slots_protected) ? [...audit.dirty_slots_protected] : [];
@@ -16,18 +26,200 @@ function syncDirtyProtectedSlots(audit) {
   }
 }
 
-function galleryTemplate(id) { return galleryData.templates.find(t => t.template_id === id) || null; }
+function galleryTemplate(id) {
+  if (!id) return null;
+  return galleryData.templates.find(t => themeIdOf(t) === id) || null;
+}
+
+function sharedLayouts() {
+  if (Array.isArray(galleryData.layouts) && galleryData.layouts.length) return galleryData.layouts;
+  const current = activeTemplate();
+  return Array.isArray(current?.layouts) ? current.layouts : [];
+}
+
 function layoutRecord(id) {
   if (!id) return null;
+  const shared = sharedLayouts().find(x => x.layout_id === id);
+  if (shared) return { template: activeTemplate(), layout: shared };
   for (const t of galleryData.templates) {
     const layout = (t.layouts || []).find(x => x.layout_id === id);
     if (layout) return { template: t, layout };
   }
   return null;
 }
+
 function activeTemplate() {
-  return galleryTemplate(stagedTemplate) || galleryTemplate(galleryData.applied_template_id) || galleryData.templates[0] || null;
+  return galleryTemplate(appliedThemeId()) || galleryData.templates[0] || null;
 }
+
+function syncAppliedTheme(id) {
+  const nextId = String(id || '');
+  if (!nextId) return;
+  const changed = appliedThemeId() !== nextId;
+  galleryData.applied_theme_id = nextId;
+  galleryData.applied_template_id = nextId;
+  for (const t of galleryData.templates || []) t.applied = themeIdOf(t) === nextId;
+  if (changed) {
+    updateTemplateButtons();
+    if ($('#templateGalleryDialog')?.open) drawTemplateGallery();
+    if ($('#layoutGalleryPanel') && !$('#layoutGalleryPanel').hidden) drawLayoutGallery();
+  }
+}
+
+function resolveCssVarValue(raw, tokenMap) {
+  const input = String(raw ?? '');
+  if (!input.includes('var(')) return input;
+  let resolved = input;
+  for (let pass = 0; pass < 10 && resolved.includes('var('); pass++) {
+    let changed = false;
+    let out = '';
+    let cursor = 0;
+    while (cursor < resolved.length) {
+      const idx = resolved.indexOf('var(', cursor);
+      if (idx < 0) { out += resolved.slice(cursor); break; }
+      const rest = resolved.slice(idx + 4);
+      const tokenMatch = rest.match(/^\s*(--[A-Za-z0-9_-]+)\s*/);
+      if (!tokenMatch) {
+        out += resolved.slice(cursor, idx + 4);
+        cursor = idx + 4;
+        continue;
+      }
+      const token = tokenMatch[1];
+      let pos = idx + 4 + tokenMatch[0].length;
+      let end = -1;
+      let fallback = null;
+      if (resolved[pos] === ')') {
+        end = pos + 1;
+      } else if (resolved[pos] === ',') {
+        const fbStart = pos + 1;
+        let depth = 1;
+        let quote = null;
+        let i = fbStart;
+        while (i < resolved.length && depth > 0) {
+          const ch = resolved[i];
+          if (quote) {
+            if (ch === '\\' && i + 1 < resolved.length) { i += 2; continue; }
+            if (ch === quote) quote = null;
+          } else if (ch === '\'' || ch === '"') {
+            quote = ch;
+          } else if (ch === '(') {
+            depth++;
+          } else if (ch === ')') {
+            depth--;
+            if (depth === 0) {
+              end = i + 1;
+              fallback = resolved.slice(fbStart, i).trim();
+              break;
+            }
+          }
+          i++;
+        }
+      }
+      if (end < 0) {
+        out += resolved.slice(cursor, idx + 4);
+        cursor = idx + 4;
+        continue;
+      }
+      out += resolved.slice(cursor, idx);
+      if (tokenMap.has(token)) {
+        out += tokenMap.get(token);
+        changed = true;
+      } else if (fallback) {
+        out += fallback;
+        changed = true;
+      } else {
+        out += resolved.slice(idx, end);
+      }
+      cursor = end;
+    }
+    resolved = out;
+    if (!changed) break;
+  }
+  return resolved;
+}
+
+function parseThemeTokens(tokensCss) {
+  const key = String(tokensCss || '');
+  if (parsedThemeTokenCache.has(key)) return parsedThemeTokenCache.get(key);
+  const map = new Map();
+  const stripped = key.replace(/\/\*[\s\S]*?\*\//g, '');
+  const declRe = /(--[A-Za-z0-9_-]+)\s*:\s*([^;{}]+);?/g;
+  let match;
+  while ((match = declRe.exec(stripped)) !== null) {
+    const val = match[2].trim();
+    if (val) map.set(match[1], val);
+  }
+  for (let pass = 0; pass < 10; pass++) {
+    let changed = false;
+    for (const [k, v] of map.entries()) {
+      if (!v.includes('var(')) continue;
+      const next = resolveCssVarValue(v, map);
+      if (next !== v) {
+        map.set(k, next);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  parsedThemeTokenCache.set(key, map);
+  return map;
+}
+
+function parsedSharedLayoutSvg(layout) {
+  const markup = String(layout?.svg || '');
+  if (!markup.trim()) return null;
+  const cacheKey = String(layout?.layout_id || '') + '\u0000' + markup.length;
+  if (parsedLayoutSvgCache.has(cacheKey)) return parsedLayoutSvgCache.get(cacheKey);
+  const doc = new DOMParser().parseFromString(markup, 'image/svg+xml');
+  const root = doc.documentElement;
+  if (!root || root.localName !== 'svg' || doc.querySelector('parsererror')) return null;
+  parsedLayoutSvgCache.set(cacheKey, root);
+  return root;
+}
+
+function buildLiveVectorThumb(layout, theme, fallbackDataUri, altName) {
+  const templateSvg = parsedSharedLayoutSvg(layout);
+  if (templateSvg) {
+    const svg = document.importNode(templateSvg, true);
+    const tokenMap = parseThemeTokens(theme?.tokens_css || '');
+    for (const bad of [...svg.querySelectorAll('script, style, foreignObject')]) bad.remove();
+    const walk = [svg, ...svg.querySelectorAll('*')];
+    for (const node of walk) {
+      for (const attr of [...node.attributes]) {
+        const lower = attr.name.toLowerCase();
+        if (lower.startsWith('on') || lower === 'id') {
+          node.removeAttribute(attr.name);
+          continue;
+        }
+        if (attr.value.includes('var(')) {
+          node.setAttribute(attr.name, resolveCssVarValue(attr.value, tokenMap));
+        }
+      }
+    }
+    if (!svg.getAttribute('viewBox')) {
+      const w = svg.getAttribute('width') || '1920';
+      const h = svg.getAttribute('height') || '1080';
+      svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    }
+    svg.removeAttribute('width');
+    svg.removeAttribute('height');
+    svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    svg.setAttribute('class', 'gallery-live-svg');
+    if (theme) svg.dataset.themeId = themeIdOf(theme);
+    if (layout?.layout_id) svg.dataset.layoutId = layout.layout_id;
+    return svg;
+  }
+  if (typeof fallbackDataUri === 'string' && fallbackDataUri.startsWith('data:image/svg+xml')) {
+    const img = document.createElement('img');
+    img.alt = altName || '';
+    img.src = fallbackDataUri;
+    return img;
+  }
+  return null;
+}
+
 function layoutShort(id) {
   const found = layoutRecord(id);
   if (!found) return '已选';
@@ -36,11 +228,7 @@ function layoutShort(id) {
 
 function updateTemplateButtons() {
   const s = state[page()?.key] || {};
-  const deckBadge = $('#deckTemplateBadge'), layoutBadge = $('#pageLayoutBadge');
-  if (deckBadge) {
-    deckBadge.hidden = !stagedTemplate;
-    deckBadge.textContent = stagedTemplate ? '主题待提交' : '';
-  }
+  const layoutBadge = $('#pageLayoutBadge');
   if (layoutBadge) {
     const current = s.layout_staged || s.layout_requested || s.layout_id || '';
     const pending = !!(s.layout_staged || (s.layout_requested && s.layout_requested !== s.layout_id));
@@ -56,8 +244,8 @@ function updateTemplateButtons() {
   }
   const deckBtn = $('#deckTemplateBtn');
   if (deckBtn) {
-    const t = galleryTemplate(stagedTemplate);
-    deckBtn.title = t ? ('整套主题待提交：' + t.name) : '选择整套主题';
+    const t = activeTemplate();
+    deckBtn.title = t ? ('切换整套主题（当前：' + t.name + '）') : '切换整套主题';
   }
 }
 
@@ -66,20 +254,13 @@ function openTemplateGallery() {
   $('#templateGalleryDialog').showModal();
 }
 
-function galleryImage(src, name) {
-  const img = document.createElement('img');
-  img.alt = name;
-  img.loading = 'lazy';
-  if (src.startsWith('data:image/svg+xml;base64,')) img.src = src;
-  else assetFor(src, '').then(url => { if (url) img.src = url; });
-  return img;
-}
-
 function drawTemplateGallery() {
   const grid = $('#templateGalleryGrid');
   if (!grid) return;
   grid.replaceChildren();
-  const current = galleryData.applied_template_id;
+  const current = appliedThemeId();
+  const coverLayout = sharedLayouts()[0] || null;
+  const layoutCount = sharedLayouts().length;
   const forceBtn = $('#forceRecompileSlotsBtn');
   if (forceBtn) {
     forceBtn.hidden = !lastDirtyProtectedSlots.length || themeApplyBusy;
@@ -88,27 +269,30 @@ function drawTemplateGallery() {
   if (!galleryData.templates.length) {
     const empty = document.createElement('p');
     empty.className = 'gallery-empty';
-    empty.textContent = '还没有可用的整套主题。先用 template apply 应用一套主题。';
+    empty.textContent = '还没有可用的整套主题。先用 theme apply 应用一套主题。';
     grid.append(empty);
     return;
   }
   for (const t of galleryData.templates) {
+    const tid = themeIdOf(t);
     const card = document.createElement('button');
     card.type = 'button';
-    card.className = 'gallery-card' + (t.template_id === current ? ' selected' : '');
+    card.className = 'gallery-card' + (tid === current ? ' selected' : '');
     card.disabled = !t.selectable || themeApplyBusy;
-    card.setAttribute('aria-pressed', t.template_id === current ? 'true' : 'false');
+    card.setAttribute('aria-pressed', tid === current ? 'true' : 'false');
     const thumb = document.createElement('div');
     thumb.className = 'thumb';
-    if (t.cover) {
-      thumb.append(galleryImage(t.cover, t.name));
+    const previewNode = buildLiveVectorThumb(coverLayout, t, t.cover, t.name);
+    if (previewNode) {
+      thumb.append(previewNode);
     } else {
       const num = document.createElement('span');
       num.className = 'num';
-      num.textContent = (t.layouts && t.layouts.length) ? t.layouts.length + ' 个版式' : '';
+      const count = layoutCount || (t.layouts && t.layouts.length) || 0;
+      num.textContent = count ? count + ' 个版式' : '';
       thumb.append(num);
     }
-    if (t.applied) {
+    if (t.applied || tid === current) {
       const flag = document.createElement('span');
       flag.className = 'flag';
       flag.textContent = '当前';
@@ -119,7 +303,8 @@ function drawTemplateGallery() {
     name.textContent = t.name;
     const sub = document.createElement('div');
     sub.className = 'sub';
-    sub.textContent = ((t.layouts && t.layouts.length) ? t.layouts.length + ' 个版式' : '') + (t.selectable ? '' : ' · 仅参考');
+    const count = layoutCount || (t.layouts && t.layouts.length) || 0;
+    sub.textContent = (count ? count + ' 个版式' : '') + (t.selectable ? '' : ' · 仅参考');
     card.append(thumb, name);
     if (t.description) {
       const desc = document.createElement('div');
@@ -128,14 +313,14 @@ function drawTemplateGallery() {
       card.append(desc);
     }
     card.append(sub);
-    if (t.selectable) card.onclick = () => { void applyThemeInstant(t.template_id); };
+    if (t.selectable) card.onclick = () => { void applyThemeInstant(tid); };
     grid.append(card);
   }
 }
 
 async function applyThemeInstant(id) {
   if (themeApplyBusy) return;
-  if (!id || id === galleryData.applied_template_id) {
+  if (!id || id === appliedThemeId()) {
     closeGallery('template');
     return;
   }
@@ -156,12 +341,10 @@ async function applyThemeInstant(id) {
     const receipt = await workbenchCommand({
       op: 'apply_theme',
       operation_id: 'theme_' + uid(),
-      template_id: id,
+      theme_id: id,
     });
-    galleryData.applied_template_id = id;
-    for (const t of galleryData.templates) t.applied = t.template_id === id;
-    stagedTemplate = null;
     lastDirtyProtectedSlots = Array.isArray(receipt.dirty_slots_protected) ? receipt.dirty_slots_protected : [];
+    syncAppliedTheme(id);
     await syncFromHost(true);
     updateTemplateButtons();
     updateRail();
@@ -209,15 +392,6 @@ async function forceRecompileProtectedSlots() {
   }
 }
 
-function resetTemplateChoice() {
-  stagedTemplate = null;
-  for (const p of data.pages) { const s = state[p.key]; if (s && s.layout_staged) s.layout_staged = null; }
-  drawTemplateGallery();
-  updateTemplateButtons();
-  updateRail();
-  scheduleDraft();
-}
-
 function closeGallery(which) {
   if (which === 'template') $('#templateGalleryDialog').close();
   else {
@@ -244,18 +418,18 @@ function drawLayoutGallery() {
   $('#layoutGalleryTitle').textContent = '本页版式';
   const hint = $('#layoutGalleryHint');
   if (hint) hint.textContent = (t ? ('当前主题：' + t.name + '。') : '') + '版式只作参考：模型按它组织页面，不会为套骨架删掉这页的主张和证据。';
-  if (!t) {
+  const catalog = sharedLayouts();
+  if (!catalog.length) {
     const empty = document.createElement('p');
     empty.className = 'gallery-empty';
-    empty.textContent = '先选择一套主题，才有版式可选。';
+    empty.textContent = '暂无可用黄金版式。';
     grid.append(empty);
     return;
   }
   const s = state[page().key];
-  const activeIsApplied = !stagedTemplate || stagedTemplate === galleryData.applied_template_id;
-  const current = s.layout_staged || (activeIsApplied ? s.layout_id : '');
+  const current = s.layout_staged || s.layout_id || '';
   const query = layoutFilter.toLowerCase();
-  const layouts = (t.layouts || []).filter(layout => {
+  const layouts = catalog.filter(layout => {
     if (!query) return true;
     return [layout.layout_id, layout.name, layout.number, layout.description].some(value => String(value || '').toLowerCase().includes(query));
   });
@@ -273,8 +447,11 @@ function drawLayoutGallery() {
     card.setAttribute('aria-pressed', layout.layout_id === current ? 'true' : 'false');
     const thumb = document.createElement('div');
     thumb.className = 'thumb';
-    if (layout.preview) thumb.append(galleryImage(layout.preview, layout.name));
-    else {
+    const themedFallback = (t?.layouts || []).find(item => item.layout_id === layout.layout_id)?.preview || layout.preview || '';
+    const previewNode = buildLiveVectorThumb(layout, t, themedFallback, layout.name);
+    if (previewNode) {
+      thumb.append(previewNode);
+    } else {
       const num = document.createElement('span');
       num.className = 'num';
       num.textContent = layout.number || '—';
@@ -296,8 +473,7 @@ function drawLayoutGallery() {
 function stageLayout(id) {
   if (!id) return;
   const s = state[page().key];
-  const activeIsApplied = !stagedTemplate || stagedTemplate === galleryData.applied_template_id;
-  if (activeIsApplied && id === s.layout_id) s.layout_staged = null;
+  if (id === s.layout_id) s.layout_staged = null;
   else s.layout_staged = s.layout_staged === id ? null : id;
   drawLayoutGallery();
   updateTemplateButtons();

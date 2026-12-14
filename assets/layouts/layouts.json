@@ -1,0 +1,41 @@
+{
+  "contract": "golden-layouts/2",
+  "layouts": [
+    {
+      "layout_id": "spotlight-manifesto",
+      "name": "宣言聚焦 · Manifesto",
+      "use_for": "封面、核心宣言、单页总纲",
+      "svg": "spotlight-manifesto.svg"
+    },
+    {
+      "layout_id": "split-2to1-chart",
+      "name": "左文右图 · Split Chart",
+      "use_for": "左侧结论论述 + 右侧图表插槽",
+      "svg": "split-2to1-chart.svg"
+    },
+    {
+      "layout_id": "architecture-flow",
+      "name": "分层拓扑 · Architecture",
+      "use_for": "机制架构、分层流程与拓扑插槽",
+      "svg": "architecture-flow.svg"
+    },
+    {
+      "layout_id": "consulting-ledger",
+      "name": "多栏账本 · Ledger",
+      "use_for": "三栏咨询账本、指标矩阵与动作清单",
+      "svg": "consulting-ledger.svg"
+    },
+    {
+      "layout_id": "polar-comparison",
+      "name": "双极对照 · Polar Contrast",
+      "use_for": "方案对照、现状 vs 终局张力对比",
+      "svg": "polar-comparison.svg"
+    },
+    {
+      "layout_id": "visual-evidence",
+      "name": "图证旁注 · Visual Evidence",
+      "use_for": "核心图证主画幅 + 旁注证据条",
+      "svg": "visual-evidence.svg"
+    }
+  ]
+}

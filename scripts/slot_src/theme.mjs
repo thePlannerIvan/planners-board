@@ -24,6 +24,10 @@ const DEFAULT_VARS = {
   'font-num': "'Inter', 'Helvetica Neue', sans-serif",
 };
 
+const stripQuotes = (s) => String(s ?? '').trim().replace(/^['"]|['"]$/g, '');
+
+const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
+
 /**
  * Parse :root CSS custom properties from a tokens.css file into a normalized theme object.
  */
@@ -44,19 +48,34 @@ export function loadTheme(cssPath) {
       }
     }
   }
-  const num = (k, fallback) => {
+  const rawNum = (k) => {
+    if (!(k in vars)) return undefined;
     const m = String(vars[k] ?? '').match(/[-+]?(?:\d*\.)?\d+/);
-    return m ? parseFloat(m[0]) : fallback;
+    return m ? parseFloat(m[0]) : undefined;
   };
+  const radius = Math.max(0, rawNum('radius') ?? 0);
+  const strokeWidth = Math.max(0, rawNum('stroke-width') ?? 1.5);
+  const nodeRadius = Math.max(0, rawNum('node-radius') ?? radius);
+  const nodeStrokeWidth = Math.max(0, rawNum('node-stroke-width') ?? strokeWidth);
+  const barRadius = Math.max(0, rawNum('bar-radius') ?? Math.min(Math.round(radius * 0.55), 10));
+  const gridOpacity = clamp(rawNum('grid-opacity') ?? 0.6, 0, 1);
+  const quadrantTintOpacity = clamp(rawNum('quadrant-tint-opacity') ?? 0.7, 0, 1);
+  const densityDefault = stripQuotes(vars['density-default']) === '讲' ? '讲' : '读';
+
   return {
     raw,
     vars,
-    name: vars['theme-name'] || 'custom',
-    label: vars['theme-label'] || vars['theme-name'] || 'Custom',
-    surfaceMode: vars['surface-mode'] || 'wireframe',
-    densityDefault: vars['density-default'] || '读',
-    radius: num('radius', 0),
-    strokeWidth: num('stroke-width', 1.5),
+    name: stripQuotes(vars['theme-name']) || 'custom',
+    label: stripQuotes(vars['theme-label']) || stripQuotes(vars['theme-name']) || 'Custom',
+    surfaceMode: stripQuotes(vars['surface-mode']) || 'wireframe',
+    densityDefault,
+    radius,
+    strokeWidth,
+    nodeRadius,
+    nodeStrokeWidth,
+    barRadius,
+    gridOpacity,
+    quadrantTintOpacity,
     bg: vars['bg'],
     surface: vars['surface'],
     surfaceMuted: vars['surface-muted'],

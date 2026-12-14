@@ -20,7 +20,7 @@ _XML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 _STYLE_ELEMENT_RE = re.compile(r"<style\b[^>]*>(.*?)</style>", re.S | re.I)
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
 _CSS_RULE_RE = re.compile(r"([^{}]+)\{([^{}]*)\}")
-_CSS_VAR_RE = re.compile(r"var\(\s*(--[A-Za-z0-9_-]+)\s*(?:,\s*([^()]*))?\)")
+_VAR_START_RE = re.compile(r"var\(\s*(--[A-Za-z0-9_-]+)\s*", re.S)
 
 
 def css_declarations(text):
@@ -41,8 +41,51 @@ def css_declarations(text):
 _css_declarations = css_declarations
 
 
+def _find_var_call(text, start=0):
+    """Find the next balanced-parentheses var(--token[, fallback]) call from start."""
+    search_from = start
+    while search_from < len(text):
+        match = _VAR_START_RE.search(text, search_from)
+        if not match:
+            return None
+        call_start = match.start()
+        token = match.group(1)
+        pos = match.end()
+        if pos >= len(text):
+            return None
+        if text[pos] == ")":
+            return (call_start, pos + 1, token, None)
+        if text[pos] != ",":
+            search_from = pos
+            continue
+        fb_start = pos + 1
+        depth = 1
+        i = fb_start
+        in_quote = None
+        while i < len(text) and depth > 0:
+            ch = text[i]
+            if in_quote:
+                if ch == "\\" and i + 1 < len(text):
+                    i += 2
+                    continue
+                if ch == in_quote:
+                    in_quote = None
+            else:
+                if ch in ("'", '"'):
+                    in_quote = ch
+                elif ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        return (call_start, i + 1, token, text[fb_start:i])
+            i += 1
+        search_from = pos + 1
+    return None
+
+
 def _resolve_var_string(value, custom_props, on_undefined=None):
-    """Expand var(--token, fallback) references up to 10 levels deep."""
+    """Expand var(--token, fallback) references with balanced parentheses up to 10 levels deep."""
     if not value or "var(" not in str(value):
         return value
     resolved = str(value)
@@ -50,24 +93,37 @@ def _resolve_var_string(value, custom_props, on_undefined=None):
         if "var(" not in resolved:
             break
         changed = False
-
-        def _repl(match):
-            nonlocal changed
-            token = match.group(1)
-            fallback = match.group(2)
+        out = []
+        cursor = 0
+        while cursor < len(resolved):
+            found = _find_var_call(resolved, cursor)
+            if found is None:
+                out.append(resolved[cursor:])
+                break
+            call_start, call_end, token, fallback = found
+            out.append(resolved[cursor:call_start])
             if token in custom_props:
+                out.append(custom_props[token])
                 changed = True
-                return custom_props[token]
-            if on_undefined is not None:
-                on_undefined(token, fallback)
-            if fallback is not None and fallback.strip():
+            elif fallback is not None and fallback.strip():
+                out.append(fallback.strip())
                 changed = True
-                return fallback.strip()
-            return match.group(0)
-
-        resolved = _CSS_VAR_RE.sub(_repl, resolved)
+            else:
+                out.append(resolved[call_start:call_end])
+            cursor = call_end
+        resolved = "".join(out)
         if not changed:
             break
+
+    if on_undefined is not None and "var(" in resolved:
+        cursor = 0
+        while cursor < len(resolved):
+            found = _find_var_call(resolved, cursor)
+            if found is None:
+                break
+            _, call_end, token, fallback = found
+            on_undefined(token, fallback)
+            cursor = call_end
     return resolved
 
 
@@ -112,19 +168,18 @@ def _selector_matches_node(node, parent_map, compounds):
     return True
 
 
-def inline_svg_styles_and_vars(root, raw_svg_text=None, undefined_refs=None):
-    """Expand inline <style> rules, inline style='' attributes, and :root CSS variables (var(--...))
-    directly onto SVG DOM element attributes before PPT conversion.
-    """
+def _collect_style_rules_and_props(root, raw_svg_text=None):
+    """Collect `<style>` rules and transitively resolved CSS custom properties without mutating `root`."""
     style_blocks = []
     if raw_svg_text:
         style_blocks.extend(_STYLE_ELEMENT_RE.findall(_XML_COMMENT_RE.sub("", raw_svg_text)))
-    for node in root.iter():
-        tag = node.tag.split("}")[-1] if "}" in node.tag else node.tag
-        if tag == "style":
-            txt = "".join(node.itertext())
-            if txt and txt not in style_blocks:
-                style_blocks.append(txt)
+    if root is not None:
+        for node in root.iter():
+            tag = node.tag.split("}")[-1] if "}" in node.tag else node.tag
+            if tag == "style":
+                txt = "".join(node.itertext())
+                if txt and txt not in style_blocks:
+                    style_blocks.append(txt)
 
     rules = []
     custom_props = {}
@@ -146,10 +201,11 @@ def inline_svg_styles_and_vars(root, raw_svg_text=None, undefined_refs=None):
             if selectors:
                 rules.append((selectors, decls))
 
-    for node in root.iter():
-        for k, v in _css_declarations(node.attrib.get("style")).items():
-            if k.startswith("--"):
-                custom_props[k] = v
+    if root is not None:
+        for node in root.iter():
+            for k, v in _css_declarations(node.attrib.get("style")).items():
+                if k.startswith("--"):
+                    custom_props[k] = v
 
     # Resolve transitive var(--...) inside custom_props
     for _ in range(10):
@@ -161,6 +217,23 @@ def inline_svg_styles_and_vars(root, raw_svg_text=None, undefined_refs=None):
                 changed = True
         if not changed:
             break
+
+    return rules, custom_props
+
+
+def extract_custom_props(root, raw_svg_text=None):
+    """Extract and transitively resolve CSS custom properties (`--*`) from an SVG tree without mutating it."""
+    if root is None and not raw_svg_text:
+        return {}
+    _, custom_props = _collect_style_rules_and_props(root, raw_svg_text=raw_svg_text)
+    return custom_props
+
+
+def inline_svg_styles_and_vars(root, raw_svg_text=None, undefined_refs=None):
+    """Expand inline <style> rules, inline style='' attributes, and :root CSS variables (var(--...))
+    directly onto SVG DOM element attributes before PPT conversion.
+    """
+    rules, custom_props = _collect_style_rules_and_props(root, raw_svg_text=raw_svg_text)
 
     parent_map = {child: parent for parent in root.iter() for child in parent}
 
@@ -187,10 +260,11 @@ def inline_svg_styles_and_vars(root, raw_svg_text=None, undefined_refs=None):
             if not k.startswith("--"):
                 node.set(k, v)
 
-        # 3. Expand var(--...) across all attributes on node
+        # 3. Expand var(--...) across all attributes on node (skip duplicate reporting on style when promoted)
         for attr_k, attr_v in list(node.attrib.items()):
             if "var(" in str(attr_v):
-                if undefined_refs is not None:
+                report_undef = undefined_refs is not None and not (attr_k == "style" and inline_decls)
+                if report_undef:
                     resolved_val = _resolve_var_string(
                         attr_v,
                         custom_props,
@@ -232,7 +306,10 @@ def expand_for_inline(root, raw_svg_text=None):
     strip_style_elements(root)
     leftovers = []
     for node in root.iter():
+        inline_decls = _css_declarations(node.attrib.get("style"))
         for key, value in node.attrib.items():
+            if key == "style" and inline_decls:
+                continue
             if UNRESOLVED_VAR.search(str(value)):
                 leftovers.append((node.tag.split("}")[-1], node.get("id") or "", key, value))
     if leftovers:

@@ -88,7 +88,12 @@ export function isMainEntry(metaUrl) {
 }
 
 export function resolveDensityMode(args, spec, theme) {
-  const raw = args.density || (args.mode === '读' || args.mode === '讲' ? args.mode : '') || spec.density || '读';
+  const raw =
+    args.density ||
+    (args.mode === '读' || args.mode === '讲' ? args.mode : '') ||
+    spec.density ||
+    theme?.densityDefault ||
+    '读';
   return raw === '讲' ? '讲' : '读';
 }
 
@@ -96,10 +101,70 @@ export function readabilityFloor(densityMode) {
   return densityMode === '讲' ? 14 : 12;
 }
 
+export function defaultSlotBox(spec, options = {}) {
+  const canvasW = Number(spec.canvas?.width ?? options.canvasWidth ?? 1920);
+  const canvasH = Number(spec.canvas?.height ?? options.canvasHeight ?? 1080);
+  const x = Math.round(canvasW * 0.05);
+  const y = Math.round(canvasH * (240 / 1080));
+  const width = Math.max(120, canvasW - x * 2);
+  const height = Math.max(120, Math.round(canvasH * (720 / 1080)));
+  return { x, y, width, height };
+}
+
 export class ReadabilityError extends Error {
   constructor(details) {
     super(details.hint || 'Layout violates readability floor');
     this.details = details;
+  }
+}
+
+export class SlotSpecError extends Error {
+  constructor(message, details = {}) {
+    super(message);
+    this.code = details.code || 'INVALID_SLOT_SPEC';
+    this.details = { ok: false, code: this.code, error: message, ...details };
+  }
+}
+
+export function assertAllowedKeys(obj, allowedSet, context, hintByKey = null) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new SlotSpecError(`${context} must be a JSON object.`, { path: context });
+  }
+  const unknown = Object.keys(obj).filter((k) => !allowedSet.has(k));
+  if (unknown.length > 0) {
+    const allowed = [...allowedSet];
+    const extraHints = [];
+    if (hintByKey) {
+      for (const k of unknown) {
+        if (hintByKey[k]) extraHints.push(`${k}: ${hintByKey[k]}`);
+      }
+    }
+    const hintSuffix = extraHints.length ? ` (${extraHints.join('; ')})` : '';
+    throw new SlotSpecError(
+      `Unsupported key(s) in ${context}: [${unknown.join(', ')}]${hintSuffix}. Allowed keys: [${allowed.join(', ')}].`,
+      { path: context, unknown_keys: unknown, allowed_keys: allowed }
+    );
+  }
+}
+
+export function validateBox(box, context = 'spec.box') {
+  assertAllowedKeys(box, new Set(['x', 'y', 'width', 'height']), context);
+  for (const k of ['x', 'y', 'width', 'height']) {
+    if (typeof box[k] !== 'number' || !Number.isFinite(box[k])) {
+      throw new SlotSpecError(`${context}.${k} must be a finite number.`, { path: `${context}.${k}` });
+    }
+  }
+  if (box.width <= 0 || box.height <= 0) {
+    throw new SlotSpecError(`${context}.width and ${context}.height must be positive numbers.`, { path: context });
+  }
+}
+
+export function validateCanvas(canvas, context = 'spec.canvas') {
+  assertAllowedKeys(canvas, new Set(['width', 'height']), context);
+  for (const k of ['width', 'height']) {
+    if (typeof canvas[k] !== 'number' || !Number.isFinite(canvas[k]) || canvas[k] <= 0) {
+      throw new SlotSpecError(`${context}.${k} must be a positive finite number.`, { path: `${context}.${k}` });
+    }
   }
 }
 
@@ -211,6 +276,10 @@ export async function runSlotCli(compileFn, engineName) {
     if (err instanceof ReadabilityError) {
       process.stderr.write(JSON.stringify(err.details) + '\n');
       process.exit(2);
+    }
+    if (err instanceof SlotSpecError) {
+      process.stderr.write(JSON.stringify(err.details) + '\n');
+      process.exit(1);
     }
     console.error(JSON.stringify({ ok: false, code: 'SLOT_COMPILE_ERROR', error: err.message }));
     process.exit(1);

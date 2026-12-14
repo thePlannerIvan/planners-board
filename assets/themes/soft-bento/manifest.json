@@ -1,0 +1,11 @@
+{
+  "contract": "surface-grammar-theme/2",
+  "files": {
+    "SPEC.md": "9cdde249d0759c79296336b6135c646e7c0e5ac4ec8ad22ccafbfaa6d5e1517a",
+    "tokens.css": "89a9aa6df462ce26e045a800d61d1b4d2d1736fda635ac4f739491a240c64d5b"
+  },
+  "label": "柔润 Bento",
+  "pack_sha256": "ad2b02028c510f66aadd7f5c6b15b04885bd5f89b6420c50d0236e61eeabc617",
+  "surface_mode": "bento",
+  "theme_id": "soft-bento"
+}

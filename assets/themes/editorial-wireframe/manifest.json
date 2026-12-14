@@ -1,0 +1,11 @@
+{
+  "contract": "surface-grammar-theme/2",
+  "files": {
+    "SPEC.md": "b49f9744c426346c60224199edee2822e7e0bf2f634adbf831c834d3e9d9abb6",
+    "tokens.css": "738d754e87f8e5bb0ef1b86c736bc3520bcdce6c14c85b2582854d12f594868a"
+  },
+  "label": "框线印刷",
+  "pack_sha256": "07d81d8240baffea28324b1819e43d494a250e8e41399571104f6a55325f3a12",
+  "surface_mode": "wireframe",
+  "theme_id": "editorial-wireframe"
+}

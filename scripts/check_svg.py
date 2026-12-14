@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
 """Deterministic SVG layout and readability gate for planners-board."""
 import argparse
-import base64
-import colorsys
-import io
 import json
 import math
 import re
@@ -11,7 +8,6 @@ import sys
 import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from urllib.parse import unquote_to_bytes
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -34,10 +30,24 @@ from board_store import (  # noqa: E402
 )
 from copy_audit import audit_copy  # noqa: E402
 from lib.canvas_frame import Canvas, project_frame  # noqa: E402
-from lib.common import image_dimensions as _shared_image_dimensions, sha256_bytes  # noqa: E402
+from lib.common import (  # noqa: E402
+    ALLOWED_IMAGE_EXTENSIONS,
+    decode_data_uri,
+    fingerprint_files,
+    image_dimensions as _shared_image_dimensions,
+    sha256_file,
+)
+from lib.css_color import (  # noqa: E402
+    blend_rgb as _blend_rgb,
+    parse_alpha_token as _parse_alpha_token,
+    parse_css_color as _parse_rgb_color,
+    relative_luminance as _relative_luminance,
+    wcag_contrast_ratio as _wcag_contrast_ratio,
+)
 from lib.svg_geometry import compose_axis_aligned, parse_axis_aligned_transform  # noqa: E402
 from lib.svg_style_inline import (  # noqa: E402
     UNRESOLVED_VAR,
+    css_declarations,
     inline_svg_styles_and_vars,
     strip_style_elements,
 )
@@ -45,145 +55,40 @@ from render_preview import build_overview_png, png_dimensions, render_svgs_to_pn
 from template_ops import GENERIC_FONT_FAMILIES  # noqa: E402
 
 TEXT_RE = re.compile(r"\s+")
-XML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
-EMOJI_RE = re.compile(
-    r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u27BF\u2B50\u23F0-\u23FA]"
+_EVENT_HANDLER_ATTR_RE = re.compile(r"^on[a-z]+$", re.I)
+_NUM_TOK = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+_VIEWBOX_RE = re.compile(
+    rf"^\s*({_NUM_TOK})(?:\s*,\s*|\s+)({_NUM_TOK})(?:\s*,\s*|\s+)({_NUM_TOK})(?:\s*,\s*|\s+)({_NUM_TOK})\s*$"
 )
 _NON_RENDERING_TAGS = frozenset({"defs", "clipPath", "mask", "pattern", "symbol", "metadata"})
-_PROHIBITED_OTHER_TAGS = ("foreignObject", "use", "mask", "animate")
-_PROHIBITED_OTHER_ATTRS = ("textLength", "lengthAdjust")
-_PROHIBITED_TRANSFORMS = ("rotate(", "skew(", "skewX(", "skewY(", "matrix(")
-_MARKER_ATTRS = ("marker-start", "marker-mid", "marker-end", "marker")
-_VALID_FONT_WEIGHTS = {"normal", "bold", "100", "200", "300", "400", "500", "600", "700", "800", "900"}
+_DEF_EXEMPT_TAGS = frozenset({"filter", "marker", "mask", "symbol"})
+_ANIMATE_TAGS = frozenset({"animate", "animatetransform", "animatemotion"})
+_PROHIBITED_TRANSFORM_RE = re.compile(r"\b(rotate|skew[xy]?|matrix)\s*\(", re.I)
+_URL_REF_ALL_RE = re.compile(r"""url\(\s*(['"]?)#([^)'"\s]+)\1\s*\)""", re.I)
+_MARKER_ATTRS = frozenset({"marker-start", "marker-mid", "marker-end", "marker"})
+_VALID_FONT_WEIGHTS = frozenset({"normal", "bold", "100", "200", "300", "400", "500", "600", "700", "800", "900"})
 _NARROW_UNICODE_SYMBOLS = frozenset("•·×÷±°§†‡")
 _NARROW_ASCII_CHARS = frozenset(" ilItfrj1()[]{}.,:;!|/'\"`-")
 _FULLWIDTH_NARROW_PUNCT = frozenset("（）【】「」『』：；，。、“”‘’！？")
 
-MARGIN = 60.0
-MODE_FLOOR = {"讲": 14.0, "读": 12.0}
+_PAGE_MODES = ("讲", "读")
 DEFAULT_MODE = "读"
-LOW_OPACITY_BACKDROP_CUTOFF = 0.35
-_DECORATIVE_ROLES = frozenset({"chrome", "watermark", "backdrop", "decorative"})
-_DECORATIVE_CLASSES = frozenset({"watermark", "backdrop", "decorative", "bg-text", "ghost"})
-_PRIMARY_COPY_IDS = frozenset({"title", "headline", "hero_headline", "heading", "conclusion", "takeaway", "body", "summary"})
-CANONICAL_WATERMARK = "阿祖不看 TVC · demyth.info"
-_FOOTER_WATERMARK_RE = re.compile(
-    r"(?:confidential|draft|^\s*(?:p|page\s*)?\d{1,3}(?:\s*/\s*\d{1,3})?\s*$)",
-    re.I,
-)
-
-_NAMED_RGB = {
-    "white": (255, 255, 255),
-    "black": (0, 0, 0),
-    "gray": (128, 128, 128),
-    "grey": (128, 128, 128),
-    "silver": (192, 192, 192),
-    "lightgray": (211, 211, 211),
-    "lightgrey": (211, 211, 211),
-    "darkgray": (169, 169, 169),
-    "darkgrey": (169, 169, 169),
-    "dimgray": (105, 105, 105),
-    "dimgrey": (105, 105, 105),
-    "slategray": (112, 128, 144),
-    "slategrey": (112, 128, 144),
-    "lightslategray": (119, 136, 153),
-    "lightslategrey": (119, 136, 153),
-    "gainsboro": (220, 220, 220),
-    "whitesmoke": (245, 245, 245),
-    "snow": (255, 250, 250),
-    "ivory": (255, 255, 240),
-    "floralwhite": (255, 250, 240),
-    "linen": (250, 240, 230),
-    "beige": (245, 245, 220),
-    "antiquewhite": (250, 235, 215),
-    "cornsilk": (255, 248, 220),
-    "lemonchiffon": (255, 250, 205),
-    "lightgoldenrodyellow": (250, 250, 210),
-    "lightyellow": (255, 255, 224),
-    "yellow": (255, 255, 0),
-    "gold": (255, 215, 0),
-    "khaki": (240, 230, 140),
-    "palegoldenrod": (238, 232, 170),
-    "orange": (255, 165, 0),
-    "darkorange": (255, 140, 0),
-    "coral": (255, 127, 80),
-    "tomato": (255, 99, 71),
-    "orangered": (255, 69, 0),
-    "red": (255, 0, 0),
-    "crimson": (220, 20, 60),
-    "firebrick": (178, 34, 34),
-    "darkred": (139, 0, 0),
-    "maroon": (128, 0, 0),
-    "pink": (255, 192, 203),
-    "lightpink": (255, 182, 193),
-    "hotpink": (255, 105, 180),
-    "deeppink": (255, 20, 147),
-    "lavender": (230, 230, 250),
-    "thistle": (216, 191, 216),
-    "plum": (221, 160, 221),
-    "violet": (238, 130, 238),
-    "fuchsia": (255, 0, 255),
-    "magenta": (255, 0, 255),
-    "purple": (128, 0, 128),
-    "indigo": (75, 0, 130),
-    "cyan": (0, 255, 255),
-    "aqua": (0, 255, 255),
-    "lightcyan": (224, 255, 255),
-    "paleturquoise": (175, 238, 238),
-    "aquamarine": (127, 255, 212),
-    "turquoise": (64, 224, 208),
-    "teal": (0, 128, 128),
-    "aliceblue": (240, 248, 255),
-    "ghostwhite": (248, 248, 255),
-    "azure": (240, 255, 255),
-    "mintcream": (245, 255, 250),
-    "honeydew": (240, 255, 240),
-    "lightblue": (173, 216, 230),
-    "powderblue": (176, 224, 230),
-    "skyblue": (135, 206, 235),
-    "lightskyblue": (135, 206, 250),
-    "deepskyblue": (0, 191, 255),
-    "dodgerblue": (30, 144, 255),
-    "cornflowerblue": (100, 149, 237),
-    "steelblue": (70, 130, 180),
-    "royalblue": (65, 105, 225),
-    "blue": (0, 0, 255),
-    "mediumblue": (0, 0, 205),
-    "darkblue": (0, 0, 139),
-    "navy": (0, 0, 128),
-    "midnightblue": (25, 25, 112),
-    "lime": (0, 255, 0),
-    "limegreen": (50, 205, 50),
-    "palegreen": (152, 251, 152),
-    "lightgreen": (144, 238, 144),
-    "seagreen": (46, 139, 87),
-    "forestgreen": (34, 139, 34),
-    "green": (0, 128, 0),
-    "darkgreen": (0, 100, 0),
-    "olive": (128, 128, 0),
-    "tan": (210, 180, 140),
-    "wheat": (245, 222, 179),
-    "brown": (165, 42, 42),
-}
+_CONTRAST_EXEMPT_ROLES = frozenset({"chrome", "axis-tick", "decorative"})
 
 
 def validator_fingerprint(scripts_dir=SCRIPTS_DIR):
-    """Hash checker source and shared geometry/style libraries for render cache invalidation."""
-    scripts_dir = Path(scripts_dir)
+    """Hash checker source and shared geometry/style/color libraries for render cache invalidation."""
     rel_paths = (
         "check_svg.py",
         "copy_audit.py",
+        "lib/common.py",
+        "lib/css_color.py",
         "lib/svg_geometry.py",
         "lib/svg_style_inline.py",
         "lib/canvas_frame.py",
         "lib/guards.py",
     )
-    payload = {}
-    for rel in rel_paths:
-        target = scripts_dir / rel
-        payload[rel] = sha256_bytes(target.read_bytes()) if target.is_file() else None
-    raw_bytes = json.dumps(payload, sort_keys=True).encode("utf-8")
-    return sha256_bytes(raw_bytes)
+    return fingerprint_files(scripts_dir, rel_paths)
 
 
 def project_root_of(path):
@@ -197,6 +102,42 @@ def project_root_of(path):
 
 def _local_tag(node):
     return node.tag.split("}")[-1] if "}" in node.tag else node.tag
+
+
+def _node_target(node, fallback=None):
+    return node.get("data-workbench-id") or node.get("id") or fallback or _local_tag(node)
+
+
+def _matches_canvas_size(root, frame):
+    w = _parse_strict_number(root.get("width"))
+    h = _parse_strict_number(root.get("height"))
+    return (
+        w is not None
+        and h is not None
+        and math.isclose(w, float(frame.width), rel_tol=0.0, abs_tol=1e-6)
+        and math.isclose(h, float(frame.height), rel_tol=0.0, abs_tol=1e-6)
+    )
+
+
+def _matches_viewbox(root, frame):
+    match = _VIEWBOX_RE.match(str(root.get("viewBox") or ""))
+    if not match:
+        return False
+    vals = [float(match.group(i)) for i in range(1, 5)]
+    if not all(math.isfinite(v) for v in vals):
+        return False
+    expected = (0.0, 0.0, float(frame.width), float(frame.height))
+    return all(math.isclose(a, b, rel_tol=0.0, abs_tol=1e-6) for a, b in zip(vals, expected))
+
+
+def _confinement_root_of(svg_path, project_root=None):
+    if project_root is not None:
+        return Path(project_root).resolve()
+    cur = Path(svg_path).resolve()
+    for parent in cur.parents:
+        if (parent / "snapshot.json").is_file():
+            return parent
+    return cur.parent
 
 
 def _parse_float(value, default=0.0):
@@ -214,15 +155,6 @@ def _parse_strict_number(value):
 
 def _build_parent_map(root):
     return {child: parent for parent in root.iter() for child in parent}
-
-
-def _is_in_non_rendering_container(node, parent_map):
-    cur = parent_map.get(node)
-    while cur is not None:
-        if _local_tag(cur) in _NON_RENDERING_TAGS:
-            return True
-        cur = parent_map.get(cur)
-    return False
 
 
 def _is_hidden_node(node, parent_map):
@@ -264,88 +196,6 @@ def _get_accumulated_transform(node, parent_map):
     return acc
 
 
-def _parse_alpha_token(tok):
-    s = str(tok).strip()
-    if s.endswith("%"):
-        return max(0.0, min(1.0, float(s[:-1]) / 100.0))
-    return max(0.0, min(1.0, float(s)))
-
-
-def _parse_rgb_color(value):
-    if not value:
-        return None
-    low = str(value).strip().lower()
-    if not low or low == "none" or low.startswith(("url(", "var(")):
-        return None
-    if low == "transparent":
-        return (0, 0, 0, 0.0)
-    if low in _NAMED_RGB:
-        r, g, b = _NAMED_RGB[low]
-        return (r, g, b, 1.0)
-    if re.fullmatch(r"#[0-9a-f]{3}", low):
-        return (int(low[1] * 2, 16), int(low[2] * 2, 16), int(low[3] * 2, 16), 1.0)
-    if re.fullmatch(r"#[0-9a-f]{4}", low):
-        return (int(low[1] * 2, 16), int(low[2] * 2, 16), int(low[3] * 2, 16), int(low[4] * 2, 16) / 255.0)
-    if re.fullmatch(r"#[0-9a-f]{6}", low):
-        return (int(low[1:3], 16), int(low[3:5], 16), int(low[5:7], 16), 1.0)
-    if re.fullmatch(r"#[0-9a-f]{8}", low):
-        return (int(low[1:3], 16), int(low[3:5], 16), int(low[5:7], 16), int(low[7:9], 16) / 255.0)
-    match = re.fullmatch(r"rgba?\(\s*([^)]+)\s*\)", low)
-    if match:
-        inner = match.group(1).strip()
-        if "," in inner:
-            parts = [p.strip() for p in inner.split(",")]
-        elif "/" in inner:
-            rgb_part, a_part = inner.split("/", 1)
-            parts = rgb_part.split() + [a_part.strip()]
-        else:
-            parts = inner.split()
-        if len(parts) in (3, 4):
-            def _chan(tok):
-                if tok.endswith("%"):
-                    return max(0, min(255, int(round(float(tok[:-1]) * 2.55))))
-                return max(0, min(255, int(round(float(tok)))))
-
-            try:
-                r, g, b = _chan(parts[0]), _chan(parts[1]), _chan(parts[2])
-                a = _parse_alpha_token(parts[3]) if len(parts) == 4 else 1.0
-                return (r, g, b, a)
-            except ValueError:
-                return None
-    hsl_match = re.fullmatch(r"hsla?\(\s*([^)]+)\s*\)", low)
-    if hsl_match:
-        inner = hsl_match.group(1).strip()
-        if "," in inner:
-            parts = [p.strip() for p in inner.split(",")]
-        elif "/" in inner:
-            hsl_part, a_part = inner.split("/", 1)
-            parts = hsl_part.split() + [a_part.strip()]
-        else:
-            parts = inner.split()
-        if len(parts) in (3, 4):
-            try:
-                h_str = parts[0]
-                if h_str.endswith("turn"):
-                    h_deg = float(h_str[:-4]) * 360.0
-                elif h_str.endswith("rad"):
-                    h_deg = math.degrees(float(h_str[:-3]))
-                elif h_str.endswith("deg"):
-                    h_deg = float(h_str[:-3])
-                else:
-                    h_deg = float(h_str)
-                s_str, l_str = parts[1], parts[2]
-                if not (s_str.endswith("%") and l_str.endswith("%")):
-                    return None
-                s_val = max(0.0, min(1.0, float(s_str[:-1]) / 100.0))
-                l_val = max(0.0, min(1.0, float(l_str[:-1]) / 100.0))
-                rf, gf, bf = colorsys.hls_to_rgb((h_deg % 360.0) / 360.0, l_val, s_val)
-                a = _parse_alpha_token(parts[3]) if len(parts) == 4 else 1.0
-                return (int(round(rf * 255.0)), int(round(gf * 255.0)), int(round(bf * 255.0)), a)
-            except ValueError:
-                return None
-    return None
-
-
 def _accumulated_group_opacity(node, parent_map):
     acc = 1.0
     cur = node
@@ -361,34 +211,6 @@ def _effective_fill_alpha(node, parent_map, color_alpha=1.0):
     raw_fop = _attr_value(node, parent_map, "fill-opacity")
     fop = (_parse_alpha_token(raw_fop) if "%" in str(raw_fop) else max(0.0, min(1.0, _parse_float(raw_fop, 1.0)))) if raw_fop is not None else 1.0
     return _accumulated_group_opacity(node, parent_map) * fop * max(0.0, min(1.0, float(color_alpha)))
-
-
-def _blend_rgb(fg_rgb, bg_rgb, alpha):
-    a = max(0.0, min(1.0, float(alpha)))
-    inv = 1.0 - a
-    return (
-        float(fg_rgb[0]) * a + float(bg_rgb[0]) * inv,
-        float(fg_rgb[1]) * a + float(bg_rgb[1]) * inv,
-        float(fg_rgb[2]) * a + float(bg_rgb[2]) * inv,
-    )
-
-
-def _srgb_channel_to_linear(channel):
-    c = max(0.0, min(1.0, float(channel) / 255.0))
-    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
-
-
-def _relative_luminance(rgb):
-    return (
-        0.2126 * _srgb_channel_to_linear(rgb[0])
-        + 0.7152 * _srgb_channel_to_linear(rgb[1])
-        + 0.0722 * _srgb_channel_to_linear(rgb[2])
-    )
-
-
-def _wcag_contrast_ratio(lum_a, lum_b):
-    lighter, darker = max(lum_a, lum_b), min(lum_a, lum_b)
-    return (lighter + 0.05) / (darker + 0.05)
 
 
 def _is_bold_font_weight(weight_val):
@@ -618,8 +440,8 @@ def _path_bbox(raw_d, dx, dy, sx, sy):
 
 
 def _url_ref_id(raw_value):
-    match = re.search(r"url\(\s*#([^)\s'\"]+)\s*\)", str(raw_value or ""))
-    return match.group(1) if match else None
+    match = _URL_REF_ALL_RE.search(str(raw_value or ""))
+    return match.group(2) if match else None
 
 
 def _is_pingfang_or_cjk_font(font_family):
@@ -738,39 +560,9 @@ def _circle_or_ellipse_box(node, parent_map):
     return (cx - rx, cy - ry, 2.0 * rx, 2.0 * ry)
 
 
-def _shape_sample_point(node, parent_map):
-    tag = _local_tag(node)
-    dx, dy, sx, sy = _get_accumulated_transform(node, parent_map)
-    if tag == "line":
-        x1, y1, x2, y2 = _line_coords(node, parent_map)
-        return ((x1 + x2) / 2.0, (y1 + y2) / 2.0)
-    if tag == "rect":
-        rx, ry, rw, rh = _rect_box(node, parent_map)
-        return (rx + rw / 2.0, ry + rh / 2.0)
-    if tag in ("circle", "ellipse"):
-        return (dx + _parse_float(node.get("cx")) * sx, dy + _parse_float(node.get("cy")) * sy)
-    raw = node.get("points") or node.get("d") or ""
-    nums = [float(v) for v in re.findall(r"[-+]?(?:\d*\.)?\d+(?:[eE][-+]?\d+)?", raw)]
-    if len(nums) >= 2:
-        xs, ys = nums[0::2], nums[1::2]
-        return (dx + (sum(xs) / len(xs)) * sx, dy + (sum(ys) / len(ys)) * sy)
-    return (dx, dy)
-
-
 def _outside_canvas(box, frame, tolerance=5.0):
     x, y, w, h = box
     return x + w > frame.width + tolerance or y + h > frame.height + tolerance or x < -tolerance or y < -tolerance
-
-
-def _outside_safe_margin(box, frame, margin=MARGIN):
-    x, y, w, h = box
-    return x < margin or y < margin or x + w > frame.width - margin or y + h > frame.height - margin
-
-
-def _intersects(a, b):
-    ax, ay, aw, ah = a
-    bx, by, bw, bh = b
-    return ax < bx + bw and ax + aw > bx and by < ay + ah and by + bh > ay
 
 
 def _is_full_canvas_rect(box, frame):
@@ -798,43 +590,192 @@ def _image_dimensions(data):
     return (w, h) if (w and h) else None
 
 
+def _check_security(root, emit):
+    for node in root.iter():
+        tag = _local_tag(node).lower()
+        target = _node_target(node, fallback="svg_structure")
+        if tag == "script":
+            emit(
+                "error",
+                "PROHIBITED_SCRIPT",
+                "SVG contains <script> element — executable scripts are prohibited",
+                target=target,
+            )
+        for attr_k, attr_v in node.attrib.items():
+            local_attr = attr_k.split("}")[-1]
+            if _EVENT_HANDLER_ATTR_RE.match(local_attr):
+                emit(
+                    "error",
+                    "PROHIBITED_EVENT_HANDLER",
+                    f"SVG element <{_local_tag(node)}> uses prohibited event handler attribute {local_attr!r}",
+                    target=target,
+                )
+            elif local_attr.lower() == "href" and tag != "image" and str(attr_v or "").strip().lower().startswith("javascript:"):
+                emit(
+                    "error",
+                    "PROHIBITED_SCRIPT",
+                    f"SVG element <{_local_tag(node)}> uses prohibited javascript: href",
+                    target=target,
+                )
+
+
+def _is_in_image_export_slot(node, parent_map):
+    cur = node
+    while cur is not None:
+        if _local_tag(cur) == "g" and (cur.get("data-slot-export") or "").strip().lower() == "image":
+            return True
+        cur = parent_map.get(cur)
+    return False
+
+
+def _has_non_axis_transform(node, parent_map):
+    cur = node
+    while cur is not None:
+        tf = cur.get("transform") or ""
+        if tf and _PROHIBITED_TRANSFORM_RE.search(tf):
+            return True
+        cur = parent_map.get(cur)
+    return False
+
+
+def _collect_node_id_refs(node):
+    refs = set()
+    for attr_k, attr_v in node.attrib.items():
+        if not attr_v:
+            continue
+        val = str(attr_v)
+        for _quote, ref_id in _URL_REF_ALL_RE.findall(val):
+            refs.add(ref_id)
+        local_k = attr_k.split("}")[-1].lower()
+        if local_k == "href" and val.strip().startswith("#"):
+            refs.add(val.strip()[1:])
+    return refs
+
+
+def _collect_drawingml_exempt_nodes(root, parent_map):
+    """Collect nodes exempt from DrawingML-only rules: <g data-slot-export='image'> subtrees and their exclusive defs."""
+    slot_nodes = {id(n) for n in root.iter() if _is_in_image_export_slot(n, parent_map)}
+    if not slot_nodes:
+        return set()
+
+    def_roots_by_id = {}
+    def_descendant_ids = set()
+    for node in root.iter():
+        if id(node) in slot_nodes:
+            continue
+        parent = parent_map.get(node)
+        in_outer_defs = parent is not None and _local_tag(parent) == "defs" and id(parent) not in slot_nodes
+        if in_outer_defs or _local_tag(node).lower() in _DEF_EXEMPT_TAGS:
+            nid = (node.get("id") or "").strip()
+            if nid:
+                def_roots_by_id[nid] = node
+            for sub in node.iter():
+                def_descendant_ids.add(id(sub))
+
+    slot_refs = set()
+    ordinary_refs = set()
+    for node in root.iter():
+        nid_int = id(node)
+        if nid_int in slot_nodes:
+            slot_refs.update(_collect_node_id_refs(node))
+        elif nid_int not in def_descendant_ids and _local_tag(node) != "defs":
+            ordinary_refs.update(_collect_node_id_refs(node))
+
+    def _expand_refs(seed_refs):
+        expanded = set(seed_refs)
+        queue = list(seed_refs)
+        while queue:
+            ref_id = queue.pop()
+            target_node = def_roots_by_id.get(ref_id)
+            if target_node is None:
+                continue
+            for sub in target_node.iter():
+                for child_ref in _collect_node_id_refs(sub):
+                    if child_ref not in expanded:
+                        expanded.add(child_ref)
+                        queue.append(child_ref)
+        return expanded
+
+    slot_refs = _expand_refs(slot_refs)
+    ordinary_refs = _expand_refs(ordinary_refs)
+
+    exempt = set(slot_nodes)
+    for ref_id in slot_refs - ordinary_refs:
+        target_node = def_roots_by_id.get(ref_id)
+        if target_node is not None:
+            for sub in target_node.iter():
+                exempt.add(id(sub))
+    return exempt
+
+
+def _check_drawingml_syntax(root, exempt_nodes, emit):
+    reported = set()
+
+    def emit_once(node, code, message):
+        key = (id(node), code)
+        if key in reported:
+            return
+        reported.add(key)
+        emit("error", code, message, target=_node_target(node, fallback="svg_structure"))
+
+    for node in root.iter():
+        if id(node) in exempt_nodes:
+            continue
+        raw_tag = _local_tag(node)
+        tag = raw_tag.lower()
+        if tag == "marker":
+            emit_once(node, "PROHIBITED_MARKER", "SVG uses <marker> — use explicit rotated <polygon> arrowheads")
+        elif tag == "filter":
+            emit_once(node, "PROHIBITED_FILTER", "SVG uses <filter> — unsupported for deterministic PPTX/PDF fidelity")
+        elif tag == "mask":
+            emit_once(node, "PROHIBITED_MASK", "SVG uses <mask> — unsupported in export conversion")
+        elif tag == "foreignobject":
+            emit_once(node, "PROHIBITED_FOREIGNOBJECT", "SVG uses <foreignObject> — unsupported in export conversion")
+        elif tag == "use":
+            emit_once(node, "PROHIBITED_USE", "SVG uses <use> — unsupported in export conversion")
+        elif tag in _ANIMATE_TAGS:
+            emit_once(node, "PROHIBITED_ANIMATE", f"SVG uses <{raw_tag}> — unsupported in export conversion")
+
+        for attr_k, attr_v in node.attrib.items():
+            local_attr = attr_k.split("}")[-1].lower()
+            val_low = str(attr_v or "").strip().lower()
+            if local_attr in _MARKER_ATTRS and val_low and val_low != "none":
+                emit_once(node, "PROHIBITED_MARKER", f"SVG uses {local_attr} — use explicit rotated <polygon> arrowheads")
+            elif local_attr == "filter" and val_low and val_low != "none":
+                emit_once(node, "PROHIBITED_FILTER", "SVG uses filter — unsupported for deterministic PPTX/PDF fidelity")
+            elif local_attr == "mask" and val_low and val_low != "none":
+                emit_once(node, "PROHIBITED_MASK", "SVG uses mask — unsupported in export conversion")
+            elif local_attr == "textlength":
+                emit_once(node, "PROHIBITED_TEXTLENGTH", "SVG uses textLength — unsupported in export conversion")
+            elif local_attr == "lengthadjust":
+                emit_once(node, "PROHIBITED_LENGTHADJUST", "SVG uses lengthAdjust — unsupported in export conversion")
+            elif local_attr == "transform":
+                tf_match = _PROHIBITED_TRANSFORM_RE.search(str(attr_v or ""))
+                if tf_match:
+                    emit_once(
+                        node,
+                        "PROHIBITED_TRANSFORM",
+                        f"SVG uses transform with {tf_match.group(1)}() — only translate/scale allowed",
+                    )
+
+
 def _check_structure_and_css(root, content, frame, emit, tokens_css=None):
-    uncommented = XML_COMMENT_RE.sub("", content)
-    if root.get("width") != str(frame.width) or root.get("height") != str(frame.height):
+    if not _matches_canvas_size(root, frame):
         emit("error", "INVALID_CANVAS_SIZE", f'SVG root must use width="{frame.width}" and height="{frame.height}"', target="svg_root")
-    if root.get("viewBox") != frame.viewbox:
+    if not _matches_viewbox(root, frame):
         emit("error", "INVALID_VIEWBOX", f'SVG root must use viewBox="{frame.viewbox}"', target="svg_root")
 
-    seen_tags = {_local_tag(n).lower() for n in root.iter()}
-    seen_attrs = {k.split("}")[-1].lower() for n in root.iter() for k in n.attrib}
+    _check_security(root, emit)
 
-    if "marker" in seen_tags or "<marker" in uncommented.lower() or any(a in seen_attrs for a in _MARKER_ATTRS):
-        emit("error", "PROHIBITED_MARKER", "SVG uses <marker> or marker-* attributes — use explicit rotated <polygon> arrowheads", target="svg_structure")
-    if "filter" in seen_tags or "<filter" in uncommented.lower() or "filter" in seen_attrs:
-        emit("error", "PROHIBITED_FILTER", "SVG uses <filter> — unsupported for deterministic PPTX/PDF fidelity", target="svg_structure")
-
-    for tag in _PROHIBITED_OTHER_TAGS:
-        if tag.lower() in seen_tags or f"<{tag}".lower() in uncommented.lower():
-            emit("error", f"PROHIBITED_{tag.upper()}", f"SVG uses <{tag}> — unsupported in export conversion", target="svg_structure")
-    for attr in _PROHIBITED_OTHER_ATTRS:
-        if attr.lower() in seen_attrs:
-            emit("error", f"PROHIBITED_{attr.upper()}", f"SVG uses {attr} — unsupported in export conversion", target="svg_structure")
-
-    all_transforms = " ".join((n.get("transform") or "") for n in root.iter()).lower()
-    for tf in _PROHIBITED_TRANSFORMS:
-        if tf.lower() in all_transforms:
-            emit("error", "PROHIBITED_TRANSFORM", f"SVG uses transform with {tf} — only translate/scale allowed", target="svg_structure")
-            break
-
-    # Expand <style>, :root vars (plus external template pack tokens.css when present), and style="" BEFORE stripping <style>.
+    # Expand <style>, :root vars (plus external theme tokens.css when present), and style="" BEFORE stripping <style>.
     undefined_refs = []
     style_source = f"<style>{tokens_css}</style>\n{content}" if tokens_css else content
     inline_svg_styles_and_vars(root, raw_svg_text=style_source, undefined_refs=undefined_refs)
 
     reported_undef = set()
     for node, attr_k, token, fallback in undefined_refs:
-        nid = node.get("data-workbench-id") or node.get("id") or _local_tag(node)
-        key = (nid, attr_k, token)
+        nid = _node_target(node)
+        key = (id(node), attr_k, token)
         if key in reported_undef:
             continue
         reported_undef.add(key)
@@ -851,11 +792,14 @@ def _check_structure_and_css(root, content, frame, emit, tokens_css=None):
     for node in root.iter():
         if _local_tag(node) == "style":
             continue
+        inline_decls = css_declarations(node.attrib.get("style"))
         for attr_k, attr_v in node.attrib.items():
+            if attr_k == "style" and inline_decls:
+                continue
             if UNRESOLVED_VAR.search(str(attr_v)):
-                nid = node.get("data-workbench-id") or node.get("id") or _local_tag(node)
+                nid = _node_target(node)
                 for token in re.findall(r"var\(\s*(--[A-Za-z0-9_-]+)", str(attr_v)):
-                    key = (nid, attr_k, token)
+                    key = (id(node), attr_k, token)
                     if key in reported_undef:
                         continue
                     reported_undef.add(key)
@@ -867,15 +811,20 @@ def _check_structure_and_css(root, content, frame, emit, tokens_css=None):
                     )
 
     strip_style_elements(root)
+    parent_map = _build_parent_map(root)
+    exempt_nodes = _collect_drawingml_exempt_nodes(root, parent_map)
+    _check_drawingml_syntax(root, exempt_nodes, emit)
+    return parent_map, exempt_nodes
 
 
-def _check_images(root, svg_path, parent_map, emit):
+def _check_images(root, svg_path, parent_map, emit, confinement_root=None):
+    base_boundary = Path(confinement_root).resolve() if confinement_root else Path(svg_path).resolve().parent
     image_nodes = [
         n for n in root.iter()
         if _local_tag(n) == "image" and not _is_hidden_node(n, parent_map)
     ]
     for idx, node in enumerate(image_nodes, 1):
-        target = node.get("data-workbench-id") or node.get("id") or f"image_{idx}"
+        target = _node_target(node, fallback=f"image_{idx}")
         href = (node.get("href") or node.get("{http://www.w3.org/1999/xlink}href") or "").strip()
         preserve = (node.get("preserveAspectRatio") or "xMidYMid meet").strip()
         stretched = preserve == "none" or not re.search(r"\b(meet|slice)\b", preserve)
@@ -894,16 +843,30 @@ def _check_images(root, svg_path, parent_map, emit):
             emit("error", "MISSING_IMAGE", f"Image href must be a local project file or data URI: {href}", target=target)
         elif href.startswith("data:"):
             try:
-                header, payload = href.split(",", 1)
-                data = base64.b64decode(payload, validate=True) if ";base64" in header else unquote_to_bytes(payload)
+                _, data = decode_data_uri(href)
             except ValueError:
                 emit("error", "MISSING_IMAGE", "Embedded data URI image could not be decoded", target=target)
         elif Path(href).is_absolute():
             emit("error", "MISSING_IMAGE", f"Image href must be relative, not absolute: {href}", target=target)
         else:
-            resolved = (Path(svg_path).parent / href).resolve()
-            if not resolved.is_file():
+            resolved = (Path(svg_path).resolve().parent / href).resolve()
+            if resolved == base_boundary or base_boundary not in resolved.parents:
+                emit(
+                    "error",
+                    "IMAGE_PATH_TRAVERSAL",
+                    f"Image href escapes project root: {href}",
+                    target=target,
+                    detail={"href": href, "project_root": str(base_boundary)},
+                )
+            elif not resolved.is_file():
                 emit("error", "MISSING_IMAGE", f"Image href does not resolve on disk: {href}", target=target)
+            elif resolved.suffix.lower() not in ALLOWED_IMAGE_EXTENSIONS:
+                emit(
+                    "error",
+                    "UNSUPPORTED_IMAGE_FORMAT",
+                    f"Unsupported image extension '{resolved.suffix.lower()}'; expected one of {', '.join(ALLOWED_IMAGE_EXTENSIONS)}",
+                    target=target,
+                )
             else:
                 data = resolved.read_bytes()
 
@@ -927,10 +890,9 @@ def _check_images(root, svg_path, parent_map, emit):
     return image_nodes
 
 
-def _check_text_attributes(text_nodes, parent_map, page_mode, emit):
-    floor = MODE_FLOOR.get(page_mode, MODE_FLOOR[DEFAULT_MODE])
+def _check_text_attributes(text_nodes, parent_map, exempt_nodes, emit):
     for idx, node in enumerate(text_nodes, 1):
-        tid = f"text_{idx}"
+        tid = _node_target(node, fallback=f"text_{idx}")
         full_txt = "".join(node.itertext())
         snippet = full_txt.strip()[:40]
 
@@ -953,273 +915,33 @@ def _check_text_attributes(text_nodes, parent_map, page_mode, emit):
                     hint="Place a concrete font (e.g. 'Noto Sans SC', 'PingFang SC', 'Inter') first.",
                 )
 
-        if weight_val and weight_val not in _VALID_FONT_WEIGHTS:
-            emit("error", "INVALID_FONT_WEIGHT", f"Invalid font-weight {weight_val!r}", target=tid)
-
-        found_emojis = sorted(set(EMOJI_RE.findall(full_txt)))
-        if found_emojis:
-            emit(
-                "error",
-                "EMOJI_IN_SLIDE_TEXT",
-                f"<text> contains system emoji ({''.join(found_emojis)}): '{snippet}'",
-                target=tid,
-                hint="Replace system emoji with native SVG geometry or index numerals.",
-            )
-
-        _, _, sx, sy = _get_accumulated_transform(node, parent_map)
-        scale_f = min(sx, sy)
-        base_fs = _parse_float(_attr_value(node, parent_map, "font-size"), 0.0) * scale_f
-        min_fs = base_fs
-        for child in node:
-            if _local_tag(child) == "tspan" and "".join(child.itertext()).strip():
-                cfs = _parse_float(child.get("font-size"), 0.0) * scale_f
-                if 0 < cfs < (min_fs or float("inf")):
-                    min_fs = cfs
-        if 0 < min_fs < floor:
-            emit(
-                "error",
-                "TEXT_BELOW_READABILITY_FLOOR",
-                f"font-size {min_fs:.0f}px is below {page_mode} floor {floor:.0f}px: '{snippet}'",
-                target=tid,
-            )
+        if id(node) not in exempt_nodes:
+            if weight_val and weight_val not in _VALID_FONT_WEIGHTS:
+                emit("error", "INVALID_FONT_WEIGHT", f"Invalid font-weight {weight_val!r}", target=tid)
+            for child in node.iter():
+                if child is node or _local_tag(child) != "tspan" or _is_hidden_node(child, parent_map):
+                    continue
+                if id(child) in exempt_nodes:
+                    continue
+                c_wt = (child.get("font-weight") or "").strip()
+                if c_wt and c_wt not in _VALID_FONT_WEIGHTS:
+                    emit("error", "INVALID_FONT_WEIGHT", f"Invalid font-weight {c_wt!r}", target=_node_target(child, fallback=tid))
 
 
-def _is_decorative_watermark(t_node, parent_map):
-    _, _, sx, sy = _get_accumulated_transform(t_node, parent_map)
-    t_fs = _parse_float(_attr_value(t_node, parent_map, "font-size"), 20.0) * min(abs(sx), abs(sy))
-    if t_fs < 88.0:
-        return False
-    raw_fill = _attr_value(t_node, parent_map, "fill")
-    rgba = _parse_rgb_color(raw_fill)
-    eff_op = _effective_fill_alpha(t_node, parent_map, rgba[3] if rgba else 1.0)
-    if eff_op <= 0.75:
-        return True
-    if rgba is not None and min(rgba[0], rgba[1], rgba[2]) >= 216:
-        return True
-    return False
+def _is_contrast_exempt(node, parent_map):
+    role = (_attr_value(node, parent_map, "data-role") or "").strip().lower()
+    return role in _CONTRAST_EXEMPT_ROLES
 
 
-def _has_explicit_decorative_marker(t_node, parent_map):
-    role = (_attr_value(t_node, parent_map, "data-role") or "").strip().lower()
-    if role in _DECORATIVE_ROLES:
-        return True
-    nid = str(t_node.get("id") or "").strip().lower()
-    wid = str(t_node.get("data-workbench-id") or "").strip().lower()
-    is_primary = (role in _PRIMARY_COPY_IDS) or (nid in _PRIMARY_COPY_IDS) or (wid in _PRIMARY_COPY_IDS)
-    cur = t_node
-    while cur is not None:
-        if str(cur.get("data-decorative") or "").strip().lower() == "true":
-            return True
-        if str(cur.get("data-watermark") or "").strip().lower() == "true":
-            return True
-        if not is_primary and str(cur.get("aria-hidden") or "").strip().lower() == "true":
-            return True
-        classes = set(str(cur.get("class") or "").lower().split())
-        if classes & _DECORATIVE_CLASSES:
-            return True
-        cur = parent_map.get(cur)
-    return False
-
-
-def _is_contrast_exempt_run(t_node, tbox, tz, eff_fs, eff_opacity, full_txt, text_boxes, dom_order, parent_map, frame, margin):
-    if _has_explicit_decorative_marker(t_node, parent_map):
-        return True
-
-    role = (_attr_value(t_node, parent_map, "data-role") or "").strip().lower()
-    nid = str(t_node.get("id") or "").strip().lower()
-    wid = str(t_node.get("data-workbench-id") or "").strip().lower()
-    is_primary = (role in _PRIMARY_COPY_IDS) or (nid in _PRIMARY_COPY_IDS) or (wid in _PRIMARY_COPY_IDS)
-
-    _, dy, _, sy = _get_accumulated_transform(t_node, parent_map)
-    anchor_y = dy + _parse_float(t_node.get("y")) * sy
-    if not is_primary and anchor_y >= frame.height * 0.92 and eff_fs <= 16.0:
-        if (
-            CANONICAL_WATERMARK in full_txt
-            or "https://demyth.info" in full_txt
-            or _FOOTER_WATERMARK_RE.search(full_txt)
-            or (anchor_y >= frame.height - margin and eff_fs <= 15.0)
-        ):
-            return True
-
-    overlapped_by_foreground_text = any(
-        dom_order.get(other_node, 0) > tz and _intersects(tbox, other_box)
-        for _, other_node, other_box, _ in text_boxes
-        if other_node is not t_node
-    )
-    if not is_primary and _is_decorative_watermark(t_node, parent_map) and overlapped_by_foreground_text:
-        return True
-
-    if 0.0 < eff_opacity < LOW_OPACITY_BACKDROP_CUTOFF and not is_primary:
-        if overlapped_by_foreground_text or eff_fs >= 60.0:
-            return True
-        if eff_fs >= 24.0 and anchor_y >= frame.height * 0.22:
-            return True
-
-    return False
-
-
-def _check_geometry_and_contrast(root, text_nodes, visible_rects, visible_lines, parent_map, frame, margin, emit):
+def _check_contrast(root, text_nodes, parent_map, frame, emit):
+    """Linearized WCAG 2.1 text contrast gate with declarative role exemptions and image-backdrop downgrade."""
     text_boxes = []
     for idx, node in enumerate(text_nodes, 1):
         tbox = estimate_text_box(node, parent_map)
         if tbox[2] > 0:
-            text_boxes.append((f"text_{idx}", node, tbox, "".join(node.itertext()).strip()[:30]))
-
-    for i in range(len(text_boxes)):
-        for j in range(i + 1, len(text_boxes)):
-            tid_a, node_a, box_a, txt_a = text_boxes[i]
-            tid_b, node_b, box_b, txt_b = text_boxes[j]
-            if _is_decorative_watermark(node_a, parent_map) or _is_decorative_watermark(node_b, parent_map):
-                continue
-            if not _intersects(box_a, box_b):
-                continue
-            ox = min(box_a[0] + box_a[2], box_b[0] + box_b[2]) - max(box_a[0], box_b[0])
-            oy = min(box_a[1] + box_a[3], box_b[1] + box_b[3]) - max(box_a[1], box_b[1])
-            if ox > 5 and oy > 5:
-                emit(
-                    "warning",
-                    "TEXT_OVERLAP",
-                    f"Text elements overlap: '{txt_a}' and '{txt_b}'",
-                    target=tid_a,
-                    detail=f"overlaps {tid_b} ({ox:.0f}x{oy:.0f}px)",
-                )
-
-    for tid_a, _, tbox, _ in text_boxes:
-        if _outside_safe_margin(tbox, frame, margin):
-            emit("info", "OUTSIDE_SAFE_MARGIN", f"Text sits outside {margin:.0f}px safe margin", target=tid_a, detail=_box_to_dict(tbox))
+            text_boxes.append((_node_target(node, fallback=f"text_{idx}"), node, tbox, "".join(node.itertext()).strip()[:30]))
 
     dom_order = {n: idx for idx, n in enumerate(root.iter())}
-    opaque_rects = []
-    for r_node in visible_rects:
-        fill_v = (_attr_value(r_node, parent_map, "fill") or "").strip().lower()
-        if not fill_v or fill_v in ("none", "transparent"):
-            continue
-        op_v = _parse_float(_attr_value(r_node, parent_map, "opacity"), 1.0)
-        fop_v = _parse_float(_attr_value(r_node, parent_map, "fill-opacity"), 1.0)
-        if op_v * fop_v < 0.75:
-            continue
-        rbox = _rect_box(r_node, parent_map)
-        if not _is_full_canvas_rect(rbox, frame) and rbox[2] >= 20.0 and rbox[3] >= 16.0:
-            opaque_rects.append((dom_order.get(r_node, 0), rbox))
-
-    def _is_chart_bg_gridline(node):
-        cur = node
-        in_chart_slot = False
-        is_axis_grid = False
-        while cur is not None:
-            cls = str(cur.get("class") or "")
-            if "role-axis-grid" in cls.split():
-                is_axis_grid = True
-            if str(cur.get("data-slot-engine") or "") == "chart":
-                in_chart_slot = True
-            cur = parent_map.get(cur)
-        return is_axis_grid and in_chart_slot
-
-    divider_segments = []
-    for l_idx, l_node in enumerate(visible_lines, 1):
-        if _attr_value(l_node, parent_map, "stroke") == "none":
-            continue
-        if _is_chart_bg_gridline(l_node):
-            continue
-        _, _, lsx, lsy = _get_accumulated_transform(l_node, parent_map)
-        sw = _parse_float(_attr_value(l_node, parent_map, "stroke-width"), 1.0) * min(lsx, lsy)
-        dashed = bool((_attr_value(l_node, parent_map, "stroke-dasharray") or "").strip())
-        x1, y1, x2, y2 = _line_coords(l_node, parent_map)
-        lz = dom_order.get(l_node, 0)
-        if abs(y1 - y2) <= 2.0 and abs(x2 - x1) >= 16.0 and sw <= 8.0:
-            divider_segments.append(("horizontal", f"line_{l_idx}", min(x1, x2), max(x1, x2), (y1 + y2) / 2.0, max(0.5, sw / 2.0), lz, dashed))
-        elif abs(x1 - x2) <= 2.0 and abs(y2 - y1) >= 40.0 and sw <= 8.0:
-            divider_segments.append(("vertical", f"line_{l_idx}", min(y1, y2), max(y1, y2), (x1 + x2) / 2.0, max(0.5, sw / 2.0), lz, dashed))
-
-    for r_idx, r_node in enumerate(visible_rects, 1):
-        if _attr_value(r_node, parent_map, "fill") == "none":
-            continue
-        rx, ry, rw, rh = _rect_box(r_node, parent_map)
-        rz = dom_order.get(r_node, 0)
-        if 0.5 <= rh <= 6.0 and rw >= 16.0:
-            divider_segments.append(("horizontal", f"rect_{r_idx}", rx, rx + rw, ry + rh / 2.0, rh / 2.0, rz, False))
-        elif 0.5 <= rw <= 4.0 and rh >= 40.0:
-            divider_segments.append(("vertical", f"rect_{r_idx}", ry, ry + rh, rx + rw / 2.0, rw / 2.0, rz, False))
-
-    for tid_a, t_node, tbox, txt_a in text_boxes:
-        tx, ty, tw, th = tbox
-        tz = dom_order.get(t_node, 0)
-        _, _, sx, sy = _get_accumulated_transform(t_node, parent_map)
-        t_fs = _parse_float(_attr_value(t_node, parent_map, "font-size"), 20.0) * min(sx, sy)
-        t_op = _parse_float(_attr_value(t_node, parent_map, "opacity"), 1.0)
-        t_fill = str(_attr_value(t_node, parent_map, "fill") or "").strip().upper()
-        if t_fs >= 80.0 or t_op <= 0.25 or (t_fs >= 56.0 and t_fill in ("#F0F0F0", "#EEEEEE", "#F5F5F5", "#EAECEF")):
-            continue
-
-        for kind, seg_id, s_min, s_max, s_pos, half_t, seg_z, is_dashed in divider_segments:
-            if seg_z < tz and any(
-                seg_z < rz < tz
-                and rb[0] - 4.0 <= tx + tw / 2.0 <= rb[0] + rb[2] + 4.0
-                and rb[1] - 4.0 <= ty + th / 2.0 <= rb[1] + rb[3] + 4.0
-                and rb[2] < 600.0 and rb[3] < 120.0
-                for rz, rb in opaque_rects
-            ):
-                continue
-            if kind == "horizontal":
-                overlap_w = min(s_max, tx + tw) - max(s_min, tx)
-                bottom_hug = max(4.0, t_fs * 0.22)
-                s_top, s_bot = s_pos - half_t, s_pos + half_t
-                if is_dashed and seg_z < tz and (s_max - s_min) >= 500.0 and s_top >= (ty + t_fs):
-                    continue
-                if overlap_w > 6.0 and s_bot >= (ty + 2.0) and s_top <= (ty + th + bottom_hug):
-                    emit(
-                        "warning",
-                        "LINE_CROSSES_TEXT",
-                        f"Horizontal line/underline ({seg_id} at y={s_pos:.0f}) cuts or hugs text '{txt_a}'",
-                        target=tid_a,
-                        detail={"divider": seg_id, "line_y": round(s_pos, 1), "text_box": _box_to_dict(tbox)},
-                    )
-                    break
-            else:
-                overlap_h = min(s_max, ty + th) - max(s_min, ty)
-                if overlap_h > 6.0 and (tx + 4.0) <= s_pos <= (tx + tw - 4.0):
-                    emit(
-                        "warning",
-                        "LINE_CROSSES_TEXT",
-                        f"Vertical divider ({seg_id} at x={s_pos:.0f}) cuts across text '{txt_a}'",
-                        target=tid_a,
-                        detail={"divider": seg_id, "line_x": round(s_pos, 1), "text_box": _box_to_dict(tbox)},
-                    )
-                    break
-
-    # Container overflow guard (PingFang SC +10% measured width)
-    container_rects = []
-    for r_idx, r_node in enumerate(visible_rects, 1):
-        rbox = _rect_box(r_node, parent_map)
-        if _is_full_canvas_rect(rbox, frame):
-            continue
-        if rbox[2] >= 36.0 and rbox[3] >= 22.0:
-            container_rects.append((f"rect_{r_idx}", rbox))
-
-    for tid_a, t_node, tbox, txt_a in text_boxes:
-        tx, ty, tw, th = tbox
-        dx, dy, sx, sy = _get_accumulated_transform(t_node, parent_map)
-        anchor_x = dx + _parse_float(t_node.get("x")) * sx
-        anchor_y = dy + _parse_float(t_node.get("y")) * sy
-        enclosing = [
-            (rid, rb) for rid, rb in container_rects
-            if (rb[0] <= anchor_x <= rb[0] + rb[2]) and (rb[1] <= anchor_y <= rb[1] + rb[3])
-        ]
-        if not enclosing:
-            continue
-        smallest_id, smallest_box = min(enclosing, key=lambda item: item[1][2] * item[1][3])
-        rx, ry, rw, rh = smallest_box
-        limit_w = rw if rh <= 56.0 else rw + 4.0
-        if tw > limit_w or tx < rx - 4.0 or tx + tw > rx + limit_w:
-            emit(
-                "warning",
-                "TEXT_OVERFLOWS_CONTAINER",
-                f"<text> estimated width ({tw:.0f}px) overflows container {smallest_id} ({rw:.0f}px): '{txt_a}'",
-                target=tid_a,
-                detail={"container": smallest_id, "container_box": _box_to_dict(smallest_box), "text_box": _box_to_dict(tbox)},
-            )
-
-    # Linearized WCAG 2.1 text readability contrast gate across all hues
     gradients = _build_gradient_index(root)
     canvas_backdrop = (255.0, 255.0, 255.0)
     root_bg = _parse_rgb_color(root.get("background-color") or root.get("background"))
@@ -1229,7 +951,16 @@ def _check_geometry_and_contrast(root, text_nodes, visible_rects, visible_lines,
     bg_layers = []
     for node in root.iter():
         tag = _local_tag(node)
-        if tag not in ("rect", "circle", "ellipse", "polygon", "path") or _is_hidden_node(node, parent_map):
+        if _is_hidden_node(node, parent_map):
+            continue
+        if tag == "image":
+            if _accumulated_group_opacity(node, parent_map) <= 1e-4:
+                continue
+            ibox = _rect_box(node, parent_map)
+            if ibox[2] > 0.0 and ibox[3] > 0.0:
+                bg_layers.append((dom_order.get(node, 0), ibox, ("image_rect", ibox), ("image",)))
+            continue
+        if tag not in ("rect", "circle", "ellipse", "polygon", "path"):
             continue
         raw_fill = _attr_value(node, parent_map, "fill")
         if tag in ("path", "polygon") and raw_fill is None:
@@ -1279,6 +1010,9 @@ def _check_geometry_and_contrast(root, text_nodes, visible_rects, visible_lines,
 
     def _layer_covers_point(geom, px, py):
         kind = geom[0]
+        if kind == "image_rect":
+            rb = geom[1]
+            return (rb[0] <= px <= rb[0] + rb[2]) and (rb[1] <= py <= rb[1] + rb[3])
         if kind == "rect":
             rb = geom[1]
             return (rb[0] - 2.0 <= px <= rb[0] + rb[2] + 2.0) and (rb[1] - 2.0 <= py <= rb[1] + rb[3] + 2.0)
@@ -1295,15 +1029,19 @@ def _check_geometry_and_contrast(root, text_nodes, visible_rects, visible_lines,
     def _effective_bg_candidates(point, tbox, el_z):
         px, py = point
         candidates = [canvas_backdrop]
+        over_image = False
         for lz, sbox, geom, paint in bg_layers:
             if lz >= el_z:
                 break
             if not _layer_covers_point(geom, px, py):
                 continue
-            if paint[0] == "solid":
+            if paint[0] == "image":
+                over_image = True
+            elif paint[0] == "solid":
                 r, g, b, a = paint[1]
                 if a >= 1.0 - 1e-6:
                     candidates = [(r, g, b)]
+                    over_image = False
                 else:
                     candidates = [_blend_rgb((r, g, b), bg, a) for bg in candidates]
             else:
@@ -1314,18 +1052,19 @@ def _check_geometry_and_contrast(root, text_nodes, visible_rects, visible_lines,
                         next_cands.append((r, g, b))
                     else:
                         next_cands.extend(_blend_rgb((r, g, b), bg, a) for bg in candidates)
+                if rgba_stops and all(a >= 1.0 - 1e-6 for _, _, _, a in rgba_stops):
+                    over_image = False
                 if len(next_cands) > 8:
                     next_cands.sort(key=_relative_luminance)
                     next_cands = [next_cands[0], next_cands[len(next_cands) // 2], next_cands[-1]]
                 candidates = next_cands or candidates
-        return candidates
+        return candidates, over_image
 
     for tid_a, t_node, tbox, txt_a in text_boxes:
-        if _has_explicit_decorative_marker(t_node, parent_map):
+        if _is_contrast_exempt(t_node, parent_map):
             continue
-        full_txt = TEXT_RE.sub(" ", "".join(t_node.itertext()).strip())
         tz = dom_order.get(t_node, 0)
-        bg_candidates = _effective_bg_candidates((tbox[0] + tbox[2] / 2.0, tbox[1] + tbox[3] / 2.0), tbox, tz)
+        bg_candidates, over_image = _effective_bg_candidates((tbox[0] + tbox[2] / 2.0, tbox[1] + tbox[3] / 2.0), tbox, tz)
 
         _, _, sx, sy = _get_accumulated_transform(t_node, parent_map)
         scale_f = min(abs(sx), abs(sy))
@@ -1338,6 +1077,8 @@ def _check_geometry_and_contrast(root, text_nodes, visible_rects, visible_lines,
 
         worst_fail = None
         for run_node in runs:
+            if _is_contrast_exempt(run_node, parent_map):
+                continue
             raw_f = _attr_value(run_node, parent_map, "fill")
             fg_samples = []
             rgba = _parse_rgb_color(raw_f)
@@ -1362,10 +1103,6 @@ def _check_geometry_and_contrast(root, text_nodes, visible_rects, visible_lines,
             required_ratio = 3.0 if is_large else 4.5
 
             for fg_r, fg_g, fg_b, fg_a in fg_samples:
-                if _is_contrast_exempt_run(
-                    t_node, tbox, tz, eff_fs, fg_a, full_txt, text_boxes, dom_order, parent_map, frame, margin
-                ):
-                    continue
                 for bg_rgb in bg_candidates:
                     bg_lum = _relative_luminance(bg_rgb)
                     comp_fg = _blend_rgb((fg_r, fg_g, fg_b), bg_rgb, fg_a)
@@ -1386,92 +1123,186 @@ def _check_geometry_and_contrast(root, text_nodes, visible_rects, visible_lines,
                             }
 
         if worst_fail is not None:
-            emit(
-                "error",
-                "LOW_CONTRAST_TEXT",
-                f"Low text contrast {worst_fail['ratio']:.2f}:1 (< {worst_fail['required_ratio']:.1f}:1 WCAG threshold): '{txt_a}'",
-                target=tid_a,
-                detail={
-                    "fg_color": worst_fail["raw_f"],
-                    "contrast_ratio": round(worst_fail["ratio"], 2),
-                    "required_ratio": worst_fail["required_ratio"],
-                    "is_large_text": worst_fail["is_large"],
-                    "effective_font_size": round(worst_fail["eff_fs"], 1),
-                    "font_weight": worst_fail["eff_fw"],
-                    "effective_opacity": round(worst_fail["eff_opacity"], 3),
-                    "fg_luminance": round(worst_fail["fg_lum"], 4),
-                    "bg_luminance": round(worst_fail["bg_lum"], 4),
-                },
-                hint="Increase text/background contrast to >= 4.5:1 for body copy or >= 3.0:1 for large display text (>=24px or >=19px bold).",
-            )
+            detail = {
+                "fg_color": worst_fail["raw_f"],
+                "contrast_ratio": round(worst_fail["ratio"], 2),
+                "required_ratio": worst_fail["required_ratio"],
+                "is_large_text": worst_fail["is_large"],
+                "effective_font_size": round(worst_fail["eff_fs"], 1),
+                "font_weight": worst_fail["eff_fw"],
+                "effective_opacity": round(worst_fail["eff_opacity"], 3),
+                "fg_luminance": round(worst_fail["fg_lum"], 4),
+                "bg_luminance": round(worst_fail["bg_lum"], 4),
+            }
+            if over_image:
+                detail["over_image_backdrop"] = True
+                emit(
+                    "warning",
+                    "LOW_CONTRAST_TEXT",
+                    f"Text over <image> backdrop has low contrast against fallback vector background ({worst_fail['ratio']:.2f}:1 < {worst_fail['required_ratio']:.1f}:1); verify legibility in Visual QA: '{txt_a}'",
+                    target=tid_a,
+                    detail=detail,
+                    hint="Text intersects an earlier-z-order <image>; confirm contrast in Chromium PNG Visual QA or adjust text/scrim.",
+                )
+            else:
+                emit(
+                    "error",
+                    "LOW_CONTRAST_TEXT",
+                    f"Low text contrast {worst_fail['ratio']:.2f}:1 (< {worst_fail['required_ratio']:.1f}:1 WCAG threshold): '{txt_a}'",
+                    target=tid_a,
+                    detail=detail,
+                    hint="Increase text/background contrast to >= 4.5:1 for body copy or >= 3.0:1 for large display text (>=24px or >=19px bold).",
+                )
 
 
 def _check_bounds(root, visible_rects, image_nodes, text_nodes, parent_map, frame, emit):
-    for r_node in visible_rects:
+    for idx, r_node in enumerate(visible_rects, 1):
+        if _has_non_axis_transform(r_node, parent_map):
+            continue
         rbox = _rect_box(r_node, parent_map)
         if rbox[2] > 0 and rbox[3] > 0 and _outside_canvas(rbox, frame):
-            emit("error", "OUT_OF_BOUNDS", f"<rect> extends beyond canvas {frame.width}x{frame.height}", target="svg_structure", detail=_box_to_dict(rbox))
-    for i_node in image_nodes:
+            emit("error", "OUT_OF_BOUNDS", f"<rect> extends beyond canvas {frame.width}x{frame.height}", target=_node_target(r_node, fallback=f"rect_{idx}"), detail=_box_to_dict(rbox))
+    for idx, i_node in enumerate(image_nodes, 1):
+        if _has_non_axis_transform(i_node, parent_map):
+            continue
         ibox = _rect_box(i_node, parent_map)
         if ibox[2] > 0 and ibox[3] > 0 and _outside_canvas(ibox, frame):
-            emit("error", "OUT_OF_BOUNDS", f"<image> extends beyond canvas {frame.width}x{frame.height}", target="svg_structure", detail=_box_to_dict(ibox))
+            emit("error", "OUT_OF_BOUNDS", f"<image> extends beyond canvas {frame.width}x{frame.height}", target=_node_target(i_node, fallback=f"image_{idx}"), detail=_box_to_dict(ibox))
+    shape_idx = 0
     for node in root.iter():
         tag = _local_tag(node)
-        if _is_hidden_node(node, parent_map):
+        if _is_hidden_node(node, parent_map) or _has_non_axis_transform(node, parent_map):
             continue
         if tag in ("circle", "ellipse"):
+            shape_idx += 1
             cbox = _circle_or_ellipse_box(node, parent_map)
             if cbox[2] > 0 and cbox[3] > 0 and _outside_canvas(cbox, frame):
-                emit("error", "OUT_OF_BOUNDS", f"<{tag}> extends beyond canvas {frame.width}x{frame.height}", target="svg_structure", detail=_box_to_dict(cbox))
+                emit("error", "OUT_OF_BOUNDS", f"<{tag}> extends beyond canvas {frame.width}x{frame.height}", target=_node_target(node, fallback=f"{tag}_{shape_idx}"), detail=_box_to_dict(cbox))
         elif tag == "line":
+            shape_idx += 1
             x1, y1, x2, y2 = _line_coords(node, parent_map)
             lbox = (min(x1, x2), min(y1, y2), abs(x2 - x1), abs(y2 - y1))
             if _outside_canvas(lbox, frame):
-                emit("error", "OUT_OF_BOUNDS", f"<line> extends beyond canvas {frame.width}x{frame.height}", target="svg_structure", detail=_box_to_dict(lbox))
+                emit("error", "OUT_OF_BOUNDS", f"<line> extends beyond canvas {frame.width}x{frame.height}", target=_node_target(node, fallback=f"line_{shape_idx}"), detail=_box_to_dict(lbox))
     for idx, t_node in enumerate(text_nodes, 1):
+        if _has_non_axis_transform(t_node, parent_map):
+            continue
         tbox = estimate_text_box(t_node, parent_map)
-        if tbox[2] > 0 and _outside_canvas(tbox, frame):
+        if tbox[2] <= 0:
+            continue
+        dx, dy, sx, sy = _get_accumulated_transform(t_node, parent_map)
+        anchor_x = dx + _parse_float(t_node.get("x")) * sx
+        anchor_y = dy + _parse_float(t_node.get("y")) * sy
+        anchor_outside = (
+            anchor_x < -5.0
+            or anchor_x > frame.width + 5.0
+            or anchor_y < -5.0
+            or anchor_y > frame.height + 5.0
+        )
+        if anchor_outside:
             snippet = "".join(t_node.itertext()).strip()[:30]
-            emit("error", "TEXT_OUT_OF_BOUNDS", f"<text> extends beyond canvas {frame.width}x{frame.height}: '{snippet}'", target=f"text_{idx}", detail=_box_to_dict(tbox))
+            emit(
+                "error",
+                "TEXT_OUT_OF_BOUNDS",
+                f"<text> anchor ({anchor_x:.1f}, {anchor_y:.1f}) lies outside canvas {frame.width}x{frame.height}: '{snippet}'",
+                target=_node_target(t_node, fallback=f"text_{idx}"),
+                detail={**_box_to_dict(tbox), "anchor_x": round(anchor_x, 1), "anchor_y": round(anchor_y, 1)},
+            )
+        elif _outside_canvas(tbox, frame):
+            snippet = "".join(t_node.itertext()).strip()[:30]
+            emit(
+                "warning",
+                "TEXT_OUT_OF_BOUNDS",
+                f"<text> estimated bounds extend beyond canvas {frame.width}x{frame.height}; verify in Visual QA: '{snippet}'",
+                target=_node_target(t_node, fallback=f"text_{idx}"),
+                detail={**_box_to_dict(tbox), "estimated": True},
+            )
 
 
-def validate_file(path, page_mode=DEFAULT_MODE, margin=MARGIN, quick_mode=False, frame=None, tokens_css=None):
-    """Validate a single SVG file against planners-board layout gate and export rules."""
+def _invalid_xml_report(svg_path, page_mode, message, detail=None):
+    issue = _issue(
+        "error",
+        "INVALID_XML",
+        message,
+        target="svg_root",
+        detail=detail,
+        hint="Fix XML syntax errors (unclosed tags, unescaped '&' or '<' in text, mismatched quotes).",
+    )
+    return {
+        "file": str(svg_path),
+        "page_mode": page_mode,
+        "status": "fail",
+        "summary": {"errors": 1, "warnings": 0, "infos": 0},
+        "issues": [issue],
+    }
+
+
+def _parse_raw_svg(svg_path):
+    """Read and parse an SVG file once, returning (content, raw_tree, error_tuple)."""
+    try:
+        content = Path(svg_path).read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        return None, None, (f"Unreadable UTF-8 SVG content: {exc}", None)
+    try:
+        root = ET.fromstring(content)
+    except ET.ParseError as exc:
+        pos = getattr(exc, "position", None)
+        detail = {"line": pos[0], "column": pos[1]} if pos else None
+        return content, None, (f"Malformed SVG XML: {exc}", detail)
+    if _local_tag(root) != "svg":
+        return content, None, (f"SVG root element must be <svg>, got <{_local_tag(root)}>", None)
+    return content, root, None
+
+
+def validate_file(path, page_mode=DEFAULT_MODE, quick_mode=False, frame=None, tokens_css=None, *, parsed_tree=None, raw_content=None):
+    """Validate a single SVG file against planners-board structural, DrawingML editability, and contrast gate."""
     svg_path = Path(path)
-    frame = frame or project_frame(project_root_of(svg_path))
-    content = svg_path.read_text(encoding="utf-8-sig")
+    proj_root = project_root_of(svg_path)
+    frame = frame or project_frame(proj_root)
+
+    if parsed_tree is not None and raw_content is not None:
+        content, root = raw_content, parsed_tree
+    else:
+        content, root, xml_err = _parse_raw_svg(svg_path)
+        if xml_err is not None:
+            return _invalid_xml_report(svg_path, page_mode, xml_err[0], detail=xml_err[1])
+
     if tokens_css is None and svg_path.parent.name == "layouts":
         sibling_tokens = svg_path.parent.parent / "tokens.css"
         if sibling_tokens.is_file():
             tokens_css = sibling_tokens.read_text(encoding="utf-8")
-    root = ET.fromstring(content)
+        else:
+            themes_sibling = svg_path.parent.parent / "themes"
+            default_theme_tokens = themes_sibling / "editorial-wireframe" / "tokens.css"
+            if default_theme_tokens.is_file():
+                tokens_css = default_theme_tokens.read_text(encoding="utf-8")
+            elif themes_sibling.is_dir():
+                first_tokens = next(sorted(themes_sibling.glob("*/tokens.css")), None)
+                if first_tokens is not None and first_tokens.is_file():
+                    tokens_css = first_tokens.read_text(encoding="utf-8")
 
     issues = []
 
     def emit(severity, code, message, target=None, detail=None, hint=None):
         issues.append(_issue(severity, code, message, target=target, detail=detail, hint=hint))
 
-    _check_structure_and_css(root, content, frame, emit, tokens_css=tokens_css)
-    parent_map = _build_parent_map(root)
+    parent_map, exempt_nodes = _check_structure_and_css(root, content, frame, emit, tokens_css=tokens_css)
 
-    image_nodes = _check_images(root, svg_path, parent_map, emit)
+    confinement_root = _confinement_root_of(svg_path, proj_root)
+    image_nodes = _check_images(root, svg_path, parent_map, emit, confinement_root=confinement_root)
     text_nodes = [
         n for n in root.iter()
         if _local_tag(n) == "text" and not _is_hidden_node(n, parent_map)
     ]
-    _check_text_attributes(text_nodes, parent_map, page_mode, emit)
+    _check_text_attributes(text_nodes, parent_map, exempt_nodes, emit)
 
     visible_rects = [
         n for n in root.iter()
         if _local_tag(n) == "rect" and not _is_hidden_node(n, parent_map)
     ]
-    visible_lines = [
-        n for n in root.iter()
-        if _local_tag(n) == "line" and not _is_hidden_node(n, parent_map)
-    ]
 
     if not quick_mode:
-        _check_geometry_and_contrast(root, text_nodes, visible_rects, visible_lines, parent_map, frame, margin, emit)
+        _check_contrast(root, text_nodes, parent_map, frame, emit)
 
     _check_bounds(root, visible_rects, image_nodes, text_nodes, parent_map, frame, emit)
 
@@ -1599,6 +1430,44 @@ def _select_pages_and_context(root, head, pages):
     return order, selected, content_pages, project_frame(root)
 
 
+def _safe_audit_copy(root, page_input, svg_path, validation, human_text_ledger=None, *, tree=None):
+    if any(i["code"] == "INVALID_XML" for i in validation.get("issues", [])):
+        return {
+            "status": "unchecked",
+            "page_key": (page_input or {}).get("page_key", Path(svg_path).stem),
+            "issues": [],
+            "added_text": [],
+            "missing_text": [],
+            "exempt_text": [],
+        }
+    return audit_copy(root, page_input, svg_path, human_text_ledger=human_text_ledger, tree=tree)
+
+
+def _validate_and_audit_page(root, page_input, svg_path, page_mode, canvas, human_text_ledger=None):
+    """Parse raw SVG once, audit copy on the pre-inlining tree, then run structural/contrast validation."""
+    content, raw_tree, xml_err = _parse_raw_svg(svg_path)
+    if xml_err is not None:
+        validation = _invalid_xml_report(svg_path, page_mode, xml_err[0], detail=xml_err[1])
+        copy_res = _safe_audit_copy(root, page_input, svg_path, validation, human_text_ledger=human_text_ledger)
+        return validation, copy_res
+    copy_res = _safe_audit_copy(
+        root,
+        page_input,
+        svg_path,
+        {"issues": []},
+        human_text_ledger=human_text_ledger,
+        tree=raw_tree,
+    )
+    validation = validate_file(
+        svg_path,
+        page_mode=page_mode,
+        frame=canvas,
+        parsed_tree=raw_tree,
+        raw_content=content,
+    )
+    return validation, copy_res
+
+
 def _check_pages_lint_only(root, head, selected, order, content_pages, canvas, task_id):
     page_records = {}
     preview_pages_dir = root / PREVIEW_PAGES_REL
@@ -1607,8 +1476,14 @@ def _check_pages_lint_only(root, head, selected, order, content_pages, canvas, t
         svg_path = lint_working_guard(root, head, key, task_id=task_id)
         page_input = content_pages.get(key) or head["pages"][key].get("input") or {}
         page_mode = page_input.get("mode") or DEFAULT_MODE
-        validation = validate_file(svg_path, page_mode=page_mode, frame=canvas)
-        copy_res = audit_copy(root, page_input, svg_path, human_text_ledger=page_rec.get("human_text_ledger"))
+        validation, copy_res = _validate_and_audit_page(
+            root,
+            page_input,
+            svg_path,
+            page_mode,
+            canvas,
+            human_text_ledger=page_rec.get("human_text_ledger"),
+        )
         png_path = preview_pages_dir / f"{key}.png"
         page_records[key] = {
             "page_key": key,
@@ -1671,7 +1546,7 @@ def check_pages(project_dir, pages=None, summary=False, task_id=None, lint_only=
         cache_file = cache_dir / f"{key}.json"
 
         cached_meta = load(cache_file)
-        png_sha = sha256_bytes(png_path.read_bytes()) if png_path.is_file() else None
+        png_sha = sha256_file(png_path, missing_ok=True) or None
         cache_hit = (
             isinstance(cached_meta, dict)
             and cached_meta.get("revision") == revision
@@ -1685,11 +1560,17 @@ def check_pages(project_dir, pages=None, summary=False, task_id=None, lint_only=
 
         if cache_hit:
             validation = cached_meta["validation"]
+            copy_res = _safe_audit_copy(root, page_input, svg_path, validation, human_text_ledger=page_rec.get("human_text_ledger"))
         else:
-            validation = validate_file(svg_path, page_mode=page_mode, frame=canvas)
+            validation, copy_res = _validate_and_audit_page(
+                root,
+                page_input,
+                svg_path,
+                page_mode,
+                canvas,
+                human_text_ledger=page_rec.get("human_text_ledger"),
+            )
             render_queue.append((key, svg_path, png_path, revision, page_mode, validation, cache_file))
-
-        copy_res = audit_copy(root, page_input, svg_path, human_text_ledger=page_rec.get("human_text_ledger"))
         page_records[key] = {
             "page_key": key,
             "revision": revision,
@@ -1704,7 +1585,7 @@ def check_pages(project_dir, pages=None, summary=False, task_id=None, lint_only=
     if render_queue:
         render_svgs_to_png([(svg, png, canvas.width, canvas.height) for _, svg, png, _, _, _, _ in render_queue])
         for key, _svg, png_path, revision, page_mode, validation, cache_file in render_queue:
-            png_sha = sha256_bytes(png_path.read_bytes())
+            png_sha = sha256_file(png_path)
             page_records[key]["png_sha256"] = png_sha
             cache_payload = {
                 "page_key": key,
@@ -1741,7 +1622,7 @@ def check_pages(project_dir, pages=None, summary=False, task_id=None, lint_only=
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Validate planners-board SVGs.")
     parser.add_argument("files", nargs="+", help="SVG file(s) to validate")
-    parser.add_argument("--page-mode", default=DEFAULT_MODE, choices=sorted(MODE_FLOOR))
+    parser.add_argument("--page-mode", default=DEFAULT_MODE, choices=sorted(_PAGE_MODES))
     parser.add_argument("--width", type=int)
     parser.add_argument("--height", type=int)
     parser.add_argument("--tokens", help="Optional Surface Grammar tokens.css file")

@@ -1,5 +1,6 @@
-"""Lean Surface Grammar template operations: verify, list, apply, extract, and pack."""
+"""Decoupled Surface Grammar theme and shared Golden Layout operations: verify, list, apply, pack, and audit-done."""
 from contextlib import contextmanager
+import copy
 from datetime import datetime, timezone
 import json
 import os
@@ -13,7 +14,11 @@ import xml.etree.ElementTree as ET
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_ROOT = SCRIPTS_DIR.parent
-DEFAULT_LIBRARY_DIR = SKILL_ROOT / "assets" / "templates"
+DEFAULT_THEMES_DIR = SKILL_ROOT / "assets" / "themes"
+DEFAULT_LAYOUTS_DIR = SKILL_ROOT / "assets" / "layouts"
+
+PROJECT_THEME_REL = "_internal/theme"
+LEGACY_PROJECT_PACK_REL = "_internal/template_pack"
 
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
@@ -33,12 +38,16 @@ from board_store import (  # noqa: E402
     locked,
 )
 from lib.common import sha256_bytes, sha256_file  # noqa: E402
+from lib.css_color import color_contrast_ratio  # noqa: E402
 from lib.svg_style_inline import SVG_NS, css_declarations, upsert_root_theme_style  # noqa: E402
 
 ET.register_namespace("", SVG_NS)
 ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
 
-PACK_CONTRACT = "surface-grammar-pack/1"
+THEME_CONTRACT = "surface-grammar-theme/2"
+LEGACY_PACK_CONTRACT = "surface-grammar-pack/1"
+LAYOUTS_CONTRACT = "golden-layouts/2"
+
 ALLOWED_SURFACE_MODES = frozenset({"wireframe", "editorial-flat", "bento", "dark-cockpit"})
 GENERIC_FONT_FAMILIES = frozenset({
     "sans-serif",
@@ -74,6 +83,8 @@ COLOR_TOKENS = (
     "hub-sub",
 )
 LENGTH_TOKENS = ("radius", "stroke-width")
+OPTIONAL_LENGTH_TOKENS = ("bar-radius", "node-radius", "node-stroke-width")
+OPTIONAL_UNIT_FLOAT_TOKENS = ("grid-opacity", "quadrant-tint-opacity")
 SIZE_TOKENS = ("size-h1", "size-h2", "size-body", "size-caption")
 FONT_TOKENS = ("font-sans", "font-num")
 REQUIRED_TOKENS = ("surface-mode",) + LENGTH_TOKENS + COLOR_TOKENS + FONT_TOKENS + SIZE_TOKENS
@@ -81,11 +92,13 @@ REQUIRED_TOKENS = ("surface-mode",) + LENGTH_TOKENS + COLOR_TOKENS + FONT_TOKENS
 _HEX_COLOR_RE = re.compile(r"^#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})$")
 _HEX_LITERAL_RE = re.compile(r"#[0-9A-Fa-f]{6}\b|#[0-9A-Fa-f]{3}\b")
 _CSS_LENGTH_RE = re.compile(r"^(?:0|(?:[0-9]+(?:\.[0-9]+)?)(?:px|rem|em|pt|%))$")
+_UNIT_FLOAT_RE = re.compile(r"^(?:0(?:\.[0-9]+)?|1(?:\.0+)?|\.[0-9]+)$")
 _RANGE_VALUE_RE = re.compile(r"\d+\s*(?:px|pt|em|rem|%)?\s*[-–]\s*\d+")
 _VAR_REF_RE = re.compile(r"var\(\s*--([A-Za-z0-9_-]+)")
 _ROOT_BLOCK_RE = re.compile(r":root\s*\{([^}]*)\}", re.S)
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
-_TEMPLATE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
+_THEME_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
+_STATIC_PREVIEW_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 
 
 def parse_tokens_css(css_text):
@@ -102,33 +115,46 @@ def parse_tokens_css(css_text):
     return decls
 
 
-def _hex_to_rgb(hex_color):
-    raw = hex_color.strip().lstrip("#")
-    if len(raw) == 3:
-        raw = "".join(ch * 2 for ch in raw)
-    return tuple(int(raw[i : i + 2], 16) for i in (0, 2, 4))
+def contrast_ratio(color_a, color_b):
+    """Compute WCAG 2.1 relative luminance contrast ratio between two CSS colors."""
+    return color_contrast_ratio(color_a, color_b)
 
 
-def _relative_luminance(rgb):
-    def _lin(channel):
-        c = channel / 255.0
-        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+def resolve_project_theme_dir(project_dir):
+    """Return (theme_dir, is_legacy) for a project, preferring `_internal/theme/` with read-only `_internal/template_pack/` fallback."""
+    if not project_dir:
+        return None, False
+    root = Path(project_dir).resolve()
+    v2_dir = root / PROJECT_THEME_REL
+    if v2_dir.is_dir() and ((v2_dir / "tokens.css").is_file() or (v2_dir / "manifest.json").is_file()):
+        return v2_dir, False
+    legacy_dir = root / LEGACY_PROJECT_PACK_REL
+    if legacy_dir.is_dir() and ((legacy_dir / "tokens.css").is_file() or (legacy_dir / "manifest.json").is_file()):
+        return legacy_dir, True
+    return None, False
 
-    r, g, b = rgb
-    return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+def resolve_project_tokens_path(project_dir):
+    """Return active project `tokens.css` path (`_internal/theme/` or legacy `_internal/template_pack/`), or None."""
+    theme_dir, _ = resolve_project_theme_dir(project_dir)
+    if theme_dir is None:
+        return None
+    tokens = theme_dir / "tokens.css"
+    return tokens if tokens.is_file() else None
 
 
-def contrast_ratio(hex_a, hex_b):
-    """Compute WCAG 2.x relative luminance contrast ratio between two hex colors."""
-    la = _relative_luminance(_hex_to_rgb(hex_a))
-    lb = _relative_luminance(_hex_to_rgb(hex_b))
-    hi, lo = max(la, lb), min(la, lb)
-    return (hi + 0.05) / (lo + 0.05)
+def resolve_layouts_dir(library_dir=None, layouts_dir=None):
+    if layouts_dir:
+        return Path(layouts_dir).resolve()
+    if library_dir:
+        sibling = Path(library_dir).resolve().parent / "layouts"
+        if (sibling / "layouts.json").is_file():
+            return sibling
+    return DEFAULT_LAYOUTS_DIR.resolve()
 
 
 def _first_font_family(font_stack):
-    first = str(font_stack or "").split(",", 1)[0].strip().strip("\"'").strip()
-    return first
+    return str(font_stack or "").split(",", 1)[0].strip().strip("\"'").strip()
 
 
 def _length_px(value):
@@ -136,17 +162,17 @@ def _length_px(value):
     return float(match.group(1)) if match else None
 
 
-def _pack_files(pack_dir):
-    root = Path(pack_dir)
+def _theme_files(theme_dir):
+    root = Path(theme_dir)
     return sorted(
         p for p in root.rglob("*")
         if p.is_file() and p.name != "manifest.json" and not any(part.startswith(".") for part in p.relative_to(root).parts)
     )
 
 
-def compute_pack_hashes(pack_dir):
-    root = Path(pack_dir)
-    files = {p.relative_to(root).as_posix(): sha256_file(p) for p in _pack_files(root)}
+def compute_pack_hashes(theme_dir):
+    root = Path(theme_dir)
+    files = {p.relative_to(root).as_posix(): sha256_file(p) for p in _theme_files(root)}
     pack_sha = sha256_bytes(json.dumps(files, sort_keys=True).encode("utf-8"))
     return files, pack_sha
 
@@ -177,10 +203,19 @@ def _validate_tokens_css(tokens_path):
             f"tokens.css: --surface-mode must be one of {sorted(ALLOWED_SURFACE_MODES)}, got {mode!r}"
         )
 
-    for name in LENGTH_TOKENS + SIZE_TOKENS:
+    density = str(tokens.get("density-default") or "").strip().strip("'\"")
+    if density and density not in ("读", "讲"):
+        issues.append(f"tokens.css: --density-default must be '读' or '讲', got {density!r}")
+
+    for name in LENGTH_TOKENS + SIZE_TOKENS + OPTIONAL_LENGTH_TOKENS:
         val = tokens.get(name, "")
         if val and not _CSS_LENGTH_RE.fullmatch(val):
             issues.append(f"tokens.css: --{name} must be a valid CSS length, got {val!r}")
+
+    for name in OPTIONAL_UNIT_FLOAT_TOKENS:
+        val = tokens.get(name, "")
+        if val and not _UNIT_FLOAT_RE.fullmatch(val):
+            issues.append(f"tokens.css: --{name} must be a unitless float in [0, 1], got {val!r}")
 
     body_px = _length_px(tokens.get("size-body"))
     if body_px is not None and body_px < 14:
@@ -233,9 +268,9 @@ def _validate_spec_md(spec_path):
     return issues
 
 
-def _validate_layout_svg(svg_path, tokens, pack_dir):
+def _validate_layout_svg(svg_path, token_sets, base_dir):
     issues = []
-    rel = svg_path.relative_to(pack_dir).as_posix()
+    rel = svg_path.relative_to(base_dir).as_posix()
     raw = svg_path.read_text(encoding="utf-8", errors="replace")
     try:
         tree = ET.fromstring(raw)
@@ -251,6 +286,18 @@ def _validate_layout_svg(svg_path, tokens, pack_dir):
         tag = node.tag.split("}")[-1]
         if tag in ("marker", "filter", "script", "foreignObject"):
             issues.append(f"{rel}: forbidden element <{tag}>")
+        if tag == "rect":
+            for dim_attr in ("width", "height"):
+                raw_dim = node.get(dim_attr)
+                if raw_dim is not None:
+                    try:
+                        val = float(str(raw_dim).strip().rstrip("px"))
+                    except ValueError:
+                        val = None
+                    if val is not None and val <= 12.0:
+                        issues.append(
+                            f"{rel}: thin decorative accent strip <rect {dim_attr}={raw_dim!r}> (must be > 12px)"
+                        )
         for attr, val in node.attrib.items():
             text = str(val or "")
             for ref in _VAR_REF_RE.findall(text):
@@ -267,126 +314,151 @@ def _validate_layout_svg(svg_path, tokens, pack_dir):
 
     if not var_refs:
         issues.append(f"{rel}: layout SVG must reference Surface Grammar var(--...) tokens")
-    undefined = sorted(ref for ref in var_refs if ref not in tokens)
-    if undefined:
-        issues.append(f"{rel}: references undefined tokens not in tokens.css: {undefined}")
+    for theme_label, tokens in token_sets:
+        undefined = sorted(ref for ref in var_refs if ref not in tokens)
+        if undefined:
+            issues.append(f"{rel}: references tokens undefined in {theme_label}: {undefined}")
     return issues
 
 
-def _validate_layouts(pack_dir, tokens):
+def verify_layouts(layouts_dir=None, *, theme_token_sets=None):
+    """Verify the shared declarative Golden Layout catalog (`assets/layouts/`)."""
+    ldir = Path(layouts_dir).resolve() if layouts_dir else DEFAULT_LAYOUTS_DIR.resolve()
     issues = []
-    layouts_path = pack_dir / "layouts.json"
-    layouts_dir = pack_dir / "layouts"
-    previews_dir = pack_dir / "previews"
+    if not ldir.is_dir():
+        return {
+            "ok": False,
+            "path": str(ldir),
+            "layout_count": 0,
+            "layouts": [],
+            "issues": [f"Shared layouts directory not found: {ldir}"],
+        }
+
+    if list(ldir.rglob(".history")):
+        issues.append("Forbidden .history/ directory found in shared layouts directory")
+    if (ldir / "previews").exists():
+        issues.append("Forbidden previews/ directory found in shared layouts directory")
+    for p in sorted(ldir.rglob("*")):
+        if p.is_file() and p.suffix.lower() in _STATIC_PREVIEW_SUFFIXES:
+            issues.append(f"Static raster preview not allowed in shared layouts: {p.relative_to(ldir).as_posix()}")
+
+    layouts_path = ldir / "layouts.json"
     if not layouts_path.is_file():
-        return [], ["Missing required file: layouts.json"]
-    if not layouts_dir.is_dir():
-        return [], ["Missing required directory: layouts/"]
-    if not previews_dir.is_dir():
-        return [], ["Missing required directory: previews/"]
+        issues.append("Missing required file: layouts.json")
+        return {"ok": False, "path": str(ldir), "layout_count": 0, "layouts": [], "issues": issues}
 
     try:
         doc = json.loads(layouts_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
-        return [], [f"layouts.json is invalid JSON: {exc}"]
+        issues.append(f"layouts.json is invalid JSON: {exc}")
+        return {"ok": False, "path": str(ldir), "layout_count": 0, "layouts": [], "issues": issues}
 
-    items = doc.get("layouts") if isinstance(doc, dict) else None
+    if not isinstance(doc, dict):
+        issues.append("layouts.json root must be a JSON object")
+        return {"ok": False, "path": str(ldir), "layout_count": 0, "layouts": [], "issues": issues}
+
+    if doc.get("contract") != LAYOUTS_CONTRACT:
+        issues.append(f"layouts.json contract must be {LAYOUTS_CONTRACT!r}")
+    if "theme_id" in doc:
+        issues.append("layouts.json must be theme-agnostic (remove 'theme_id')")
+
+    items = doc.get("layouts")
     if not isinstance(items, list) or not items:
-        return [], ["layouts.json must define a non-empty 'layouts' array"]
+        issues.append("layouts.json must define a non-empty 'layouts' array")
+        return {"ok": False, "path": str(ldir), "layout_count": 0, "layouts": [], "issues": issues}
+
+    token_sets = list(theme_token_sets) if theme_token_sets else [("Surface Grammar required tokens", set(REQUIRED_TOKENS))]
 
     seen_ids = set()
-    seen_families = set()
     referenced_svgs = set()
     for idx, item in enumerate(items):
         if not isinstance(item, dict):
             issues.append(f"layouts.json[{idx}] must be an object")
             continue
         lid = str(item.get("layout_id") or "").strip()
-        family = str(item.get("family") or "").strip()
         use_for = str(item.get("use_for") or "").strip()
         svg_rel = str(item.get("svg") or "").strip()
-        preview_rel = str(item.get("preview") or "").strip()
         if not lid:
             issues.append(f"layouts.json[{idx}] missing layout_id")
             continue
         if lid in seen_ids:
             issues.append(f"layouts.json duplicate layout_id: {lid}")
         seen_ids.add(lid)
-        if not family:
-            issues.append(f"layout {lid}: missing orthogonal 'family'")
-        elif family in seen_families:
-            issues.append(f"layout {lid}: duplicate family {family!r} violates orthogonality")
-        else:
-            seen_families.add(family)
         if not use_for:
             issues.append(f"layout {lid}: missing 'use_for'")
-
+        if "preview" in item:
+            issues.append(f"layout {lid}: static 'preview' path is retired in {LAYOUTS_CONTRACT}")
         if not svg_rel:
             issues.append(f"layout {lid}: missing 'svg' path")
         else:
             try:
-                svg_path = inside(pack_dir, svg_rel)
+                svg_path = inside(ldir, svg_rel)
             except StoreError:
-                issues.append(f"layout {lid}: svg path escapes pack dir: {svg_rel}")
+                issues.append(f"layout {lid}: svg path escapes layouts dir: {svg_rel}")
                 svg_path = None
             if svg_path is not None:
                 if not svg_path.is_file():
                     issues.append(f"layout {lid}: missing svg file: {svg_rel}")
                 else:
                     referenced_svgs.add(svg_path.resolve())
-                    issues.extend(_validate_layout_svg(svg_path, tokens, pack_dir))
+                    issues.extend(_validate_layout_svg(svg_path, token_sets, ldir))
 
-        if not preview_rel:
-            issues.append(f"layout {lid}: missing 'preview' path")
-        else:
-            try:
-                preview_path = inside(pack_dir, preview_rel)
-            except StoreError:
-                issues.append(f"layout {lid}: preview path escapes pack dir: {preview_rel}")
-                preview_path = None
-            if preview_path is not None:
-                if not preview_path.is_file() or preview_path.stat().st_size == 0:
-                    issues.append(f"layout {lid}: missing or empty preview file: {preview_rel}")
-                elif preview_path.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp"):
-                    issues.append(f"layout {lid}: unsupported preview format: {preview_rel}")
-
-    for disk_svg in sorted(layouts_dir.glob("*.svg")):
+    for disk_svg in sorted(ldir.glob("*.svg")):
         if disk_svg.resolve() not in referenced_svgs:
-            issues.append(f"Orphan layout SVG not declared in layouts.json: layouts/{disk_svg.name}")
+            issues.append(f"Orphan layout SVG not declared in layouts.json: {disk_svg.name}")
 
-    return items, issues
+    return {
+        "ok": not issues,
+        "path": str(ldir),
+        "layout_count": len(items),
+        "layouts": [
+            {
+                "layout_id": item.get("layout_id"),
+                "name": item.get("name") or item.get("layout_id"),
+                "use_for": item.get("use_for"),
+                "svg": item.get("svg"),
+            }
+            for item in items
+            if isinstance(item, dict) and item.get("layout_id")
+        ],
+        "issues": issues,
+    }
 
 
-def verify_pack(pack_dir, *, require_manifest=True):
-    """Strictly verify a Surface Grammar template pack directory."""
-    pack_dir = Path(pack_dir).resolve()
+def verify_theme(theme_dir, *, require_manifest=True):
+    """Strictly verify a pure Surface Grammar Theme directory (`surface-grammar-theme/2`)."""
+    theme_dir = Path(theme_dir).resolve()
     issues = []
-    if not pack_dir.is_dir():
-        return {"ok": False, "code": "missing_pack", "path": str(pack_dir), "issues": [f"Directory not found: {pack_dir}"]}
+    if not theme_dir.is_dir():
+        return {"ok": False, "code": "missing_theme", "path": str(theme_dir), "issues": [f"Directory not found: {theme_dir}"]}
 
-    if list(pack_dir.rglob(".history")):
-        issues.append("Forbidden .history/ directory found in template pack")
+    if list(theme_dir.rglob(".history")):
+        issues.append("Forbidden .history/ directory found in theme directory")
+    for forbidden_name in ("layouts", "previews", "layouts.json"):
+        if (theme_dir / forbidden_name).exists():
+            issues.append(f"Forbidden legacy entry '{forbidden_name}' inside pure theme directory (layouts live in assets/layouts/)")
+    for p in sorted(theme_dir.rglob("*")):
+        if p.is_file() and p.suffix.lower() in _STATIC_PREVIEW_SUFFIXES:
+            issues.append(f"Static raster preview not allowed inside pure theme directory: {p.relative_to(theme_dir).as_posix()}")
 
-    tokens, token_issues = _validate_tokens_css(pack_dir / "tokens.css")
+    tokens, token_issues = _validate_tokens_css(theme_dir / "tokens.css")
     issues.extend(token_issues)
-    issues.extend(_validate_spec_md(pack_dir / "SPEC.md"))
-    layouts, layout_issues = _validate_layouts(pack_dir, tokens)
-    issues.extend(layout_issues)
+    issues.extend(_validate_spec_md(theme_dir / "SPEC.md"))
 
-    manifest_path = pack_dir / "manifest.json"
-    computed_files, computed_sha = compute_pack_hashes(pack_dir)
-    manifest = None
+    manifest_path = theme_dir / "manifest.json"
+    computed_files, computed_sha = compute_pack_hashes(theme_dir)
     if require_manifest:
         if not manifest_path.is_file():
             issues.append("Missing required file: manifest.json")
         else:
+            manifest = None
             try:
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             except json.JSONDecodeError as exc:
                 issues.append(f"manifest.json is invalid JSON: {exc}")
             if isinstance(manifest, dict):
-                if manifest.get("contract") != PACK_CONTRACT:
-                    issues.append(f"manifest.json contract must be {PACK_CONTRACT!r}")
+                if manifest.get("contract") != THEME_CONTRACT:
+                    issues.append(f"manifest.json contract must be {THEME_CONTRACT!r}")
                 recorded = manifest.get("files")
                 if not isinstance(recorded, dict):
                     issues.append("manifest.json missing 'files' hash map")
@@ -404,158 +476,154 @@ def verify_pack(pack_dir, *, require_manifest=True):
                 if manifest.get("pack_sha256") != computed_sha:
                     issues.append("manifest.json pack_sha256 does not match disk contents")
 
+    tid = tokens.get("theme-name") or theme_dir.name
     return {
         "ok": not issues,
-        "template_id": tokens.get("theme-name") or pack_dir.name,
-        "label": tokens.get("theme-label") or tokens.get("theme-name") or pack_dir.name,
+        "theme_id": tid,
+        "template_id": tid,
+        "label": tokens.get("theme-label") or tid,
         "surface_mode": tokens.get("surface-mode", ""),
-        "density_default": tokens.get("density-default", "读"),
-        "layout_count": len(layouts),
+        "density_default": str(tokens.get("density-default") or "读").strip().strip("'\""),
         "pack_sha256": computed_sha,
-        "path": str(pack_dir),
+        "path": str(theme_dir),
         "issues": issues,
     }
 
 
-def render_svg_previews(pack_dir, *, width=960, height=540, quality=84):
-    """Render each layout SVG in pack_dir with tokens.css applied to compressed JPEG previews."""
-    from io import BytesIO
-    from PIL import Image
-    from playwright.sync_api import sync_playwright
-
-    pack_dir = Path(pack_dir).resolve()
-    tokens_css = (pack_dir / "tokens.css").read_text(encoding="utf-8")
-    layouts_doc = json.loads((pack_dir / "layouts.json").read_text(encoding="utf-8"))
-    previews_dir = pack_dir / "previews"
-    previews_dir.mkdir(parents=True, exist_ok=True)
-
-    written = []
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=1)
-        for item in layouts_doc.get("layouts", []):
-            svg_text = (pack_dir / item["svg"]).read_text(encoding="utf-8")
-            html = (
-                "<!doctype html><html><head><meta charset='utf-8'>"
-                f"<style>{tokens_css}\n"
-                "html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:var(--bg);}"
-                "svg{display:block;width:100%;height:100%;}</style></head>"
-                f"<body>{svg_text}</body></html>"
-            )
-            page.set_content(html, wait_until="load")
-            png_bytes = page.screenshot(type="png")
-            out_path = pack_dir / item["preview"]
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            img = Image.open(BytesIO(png_bytes)).convert("RGB")
-            if out_path.suffix.lower() in (".jpg", ".jpeg"):
-                img.save(out_path, format="JPEG", quality=quality, optimize=True)
-            else:
-                img.save(out_path, format="PNG", optimize=True)
-            written.append(str(out_path))
-        browser.close()
-    return written
-
-
-def write_manifest(pack_dir, template_id=None):
-    """Write deterministic manifest.json with SHA-256 hashes for all pack files."""
-    pack_dir = Path(pack_dir).resolve()
-    tokens = parse_tokens_css((pack_dir / "tokens.css").read_text(encoding="utf-8"))
-    tid = template_id or tokens.get("theme-name") or pack_dir.name
-    files, pack_sha = compute_pack_hashes(pack_dir)
+def write_manifest(theme_dir, theme_id=None, template_id=None):
+    """Write deterministic manifest.json (`surface-grammar-theme/2`) with SHA-256 hashes for all theme files."""
+    theme_dir = Path(theme_dir).resolve()
+    tokens = parse_tokens_css((theme_dir / "tokens.css").read_text(encoding="utf-8"))
+    tid = theme_id or template_id or tokens.get("theme-name") or theme_dir.name
+    files, pack_sha = compute_pack_hashes(theme_dir)
     manifest = {
-        "contract": PACK_CONTRACT,
-        "template_id": tid,
+        "contract": THEME_CONTRACT,
+        "theme_id": tid,
         "label": tokens.get("theme-label") or tid,
         "surface_mode": tokens.get("surface-mode", ""),
         "pack_sha256": pack_sha,
         "files": files,
     }
-    atomic(pack_dir / "manifest.json", encoded(manifest))
+    atomic(theme_dir / "manifest.json", encoded(manifest))
     return manifest
 
 
-def verify_command(target=None, *, library_dir=None, require_manifest=True):
-    """Verify either a specific pack directory/ID or all packs in the template library."""
-    lib_dir = Path(library_dir).resolve() if library_dir else DEFAULT_LIBRARY_DIR.resolve()
+def verify_command(target=None, *, library_dir=None, layouts_dir=None, require_manifest=True):
+    """Verify a specific theme directory/ID, or all library themes plus the shared Golden Layout catalog."""
+    lib_dir = Path(library_dir).resolve() if library_dir else DEFAULT_THEMES_DIR.resolve()
     if target:
         candidate = Path(target)
         if not candidate.exists() and (lib_dir / target).is_dir():
             candidate = lib_dir / target
-        res = verify_pack(candidate, require_manifest=require_manifest)
+        res = verify_theme(candidate, require_manifest=require_manifest)
         if not res["ok"]:
             return {
                 "ok": False,
-                "code": "invalid_template_pack",
+                "code": "invalid_theme",
                 "error": "; ".join(res["issues"]),
                 "details": res,
             }
-        return {"ok": True, "verified": [res["template_id"]], "results": [res]}
+        out = {"ok": True, "verified": [res["theme_id"]], "results": [res]}
+        if layouts_dir:
+            tokens = parse_tokens_css((Path(res["path"]) / "tokens.css").read_text(encoding="utf-8"))
+            lres = verify_layouts(layouts_dir, theme_token_sets=[(res["theme_id"], set(tokens))])
+            out["layouts"] = lres
+            if not lres["ok"]:
+                return {
+                    "ok": False,
+                    "code": "invalid_layouts",
+                    "error": "; ".join(lres["issues"]),
+                    "results": [res],
+                    "layouts": lres,
+                }
+        return out
 
     if not lib_dir.is_dir():
-        return {"ok": False, "code": "missing_library", "error": f"Library directory not found: {lib_dir}"}
-    pack_dirs = sorted(p for p in lib_dir.iterdir() if p.is_dir() and not p.name.startswith("."))
-    if not pack_dirs:
-        return {"ok": False, "code": "empty_library", "error": f"No template packs found in {lib_dir}"}
+        return {"ok": False, "code": "missing_library", "error": f"Themes directory not found: {lib_dir}"}
+    theme_dirs = sorted(p for p in lib_dir.iterdir() if p.is_dir() and not p.name.startswith("."))
+    if not theme_dirs:
+        return {"ok": False, "code": "empty_library", "error": f"No themes found in {lib_dir}"}
 
     results = []
     failed = []
-    for pack_dir in pack_dirs:
-        res = verify_pack(pack_dir, require_manifest=require_manifest)
+    token_sets = []
+    for theme_dir in theme_dirs:
+        res = verify_theme(theme_dir, require_manifest=require_manifest)
         results.append(res)
         if not res["ok"]:
-            failed.append(f"{pack_dir.name}: {'; '.join(res['issues'])}")
+            failed.append(f"{theme_dir.name}: {'; '.join(res['issues'])}")
+        tokens_file = theme_dir / "tokens.css"
+        if tokens_file.is_file():
+            toks = parse_tokens_css(tokens_file.read_text(encoding="utf-8"))
+            if toks:
+                token_sets.append((theme_dir.name, set(toks)))
+
+    resolved_layouts_dir = resolve_layouts_dir(library_dir=library_dir, layouts_dir=layouts_dir)
+    layouts_res = verify_layouts(resolved_layouts_dir, theme_token_sets=token_sets or None)
+    if not layouts_res["ok"]:
+        failed.append(f"layouts: {'; '.join(layouts_res['issues'])}")
 
     if failed:
         return {
             "ok": False,
-            "code": "invalid_template_pack",
+            "code": "invalid_theme" if any(not r["ok"] for r in results) else "invalid_layouts",
             "error": " | ".join(failed),
             "results": results,
+            "layouts": layouts_res,
         }
     return {
         "ok": True,
         "library_dir": str(lib_dir),
-        "verified": [r["template_id"] for r in results],
+        "layouts_dir": str(resolved_layouts_dir),
+        "verified": [r["theme_id"] for r in results],
         "results": results,
+        "layouts": layouts_res,
     }
 
 
-def list_templates(*, library_dir=None):
-    """List verified built-in or library template packs with Surface Grammar summaries."""
-    lib_dir = Path(library_dir).resolve() if library_dir else DEFAULT_LIBRARY_DIR.resolve()
+def list_themes(*, library_dir=None, layouts_dir=None):
+    """List verified built-in or library Surface Grammar themes and the shared Golden Layout catalog."""
+    lib_dir = Path(library_dir).resolve() if library_dir else DEFAULT_THEMES_DIR.resolve()
     if not lib_dir.is_dir():
-        return {"ok": False, "code": "missing_library", "error": f"Library directory not found: {lib_dir}"}
+        return {"ok": False, "code": "missing_library", "error": f"Themes directory not found: {lib_dir}"}
 
-    templates = []
-    for pack_dir in sorted(p for p in lib_dir.iterdir() if p.is_dir() and not p.name.startswith(".")):
-        summary = verify_pack(pack_dir, require_manifest=True)
-        layouts_doc = load(pack_dir / "layouts.json", {}) or {}
-        templates.append(
+    themes = []
+    for theme_dir in sorted(p for p in lib_dir.iterdir() if p.is_dir() and not p.name.startswith(".")):
+        summary = verify_theme(theme_dir, require_manifest=True)
+        themes.append(
             {
-                "template_id": summary["template_id"],
+                "theme_id": summary["theme_id"],
+                "template_id": summary["theme_id"],
                 "label": summary["label"],
                 "surface_mode": summary["surface_mode"],
                 "density_default": summary["density_default"],
                 "valid": summary["ok"],
-                "layout_count": summary["layout_count"],
-                "layouts": [
-                    {
-                        "layout_id": item.get("layout_id"),
-                        "family": item.get("family"),
-                        "use_for": item.get("use_for"),
-                    }
-                    for item in layouts_doc.get("layouts", [])
-                    if isinstance(item, dict)
-                ],
                 "pack_sha256": summary["pack_sha256"],
-                "path": str(pack_dir),
+                "path": str(theme_dir),
             }
         )
+
+    resolved_layouts_dir = resolve_layouts_dir(library_dir=library_dir, layouts_dir=layouts_dir)
+    layouts_doc = load(resolved_layouts_dir / "layouts.json", {}) or {}
+    shared_layouts = [
+        {
+            "layout_id": item.get("layout_id"),
+            "name": item.get("name") or item.get("layout_id"),
+            "use_for": item.get("use_for"),
+            "svg": item.get("svg"),
+        }
+        for item in layouts_doc.get("layouts", [])
+        if isinstance(item, dict) and item.get("layout_id")
+    ]
     return {
         "ok": True,
         "library_dir": str(lib_dir),
-        "count": len(templates),
-        "templates": templates,
+        "layouts_dir": str(resolved_layouts_dir),
+        "count": len(themes),
+        "themes": themes,
+        "templates": themes,
+        "layout_count": len(shared_layouts),
+        "layouts": shared_layouts,
     }
 
 
@@ -639,7 +707,7 @@ def _reskin_project_slides(project, tokens_css_text, head=None, *, theme_arg=Non
 
     committed = []
     if isinstance(head, dict) and clean_keys:
-        op_id = f"tpl_apply_{uuid.uuid4().hex[:12]}"
+        op_id = f"theme_apply_{uuid.uuid4().hex[:12]}"
         for key in head.get("order", []):
             if key in clean_keys and key in reskinned:
                 res = _commit_single_working(project, head, key, {}, op_id)
@@ -651,61 +719,70 @@ def _reskin_project_slides(project, tokens_css_text, head=None, *, theme_arg=Non
     return reskinned, committed, dirty_skipped, recompiled_slots, dirty_slots_protected
 
 
-def apply_template_locked(project, head, template_id, *, library_dir=None, operation_id=None):
-    """Apply template pack under caller-held store lock: swaps pack, updates `:root`, recompiles clean slots."""
+def _read_prev_theme_id(head, manifest):
+    for container in (head, manifest):
+        if not isinstance(container, dict):
+            continue
+        for key in ("theme", "template"):
+            ref = container.get(key)
+            if isinstance(ref, dict):
+                tid = str(ref.get("theme_id") or ref.get("template_id") or "").strip()
+                if tid:
+                    return tid
+    return ""
+
+
+def apply_theme_locked(project, head, theme_id, *, library_dir=None, operation_id=None):
+    """Apply a pure Surface Grammar Theme under caller-held store lock: swaps `_internal/theme/`, updates `:root`, recompiles clean slots."""
     t0 = time.perf_counter()
     project = Path(project).resolve()
-    lib_dir = Path(library_dir).resolve() if library_dir else DEFAULT_LIBRARY_DIR.resolve()
-    source_dir = lib_dir / str(template_id or "").strip()
+    lib_dir = Path(library_dir).resolve() if library_dir else DEFAULT_THEMES_DIR.resolve()
+    source_dir = lib_dir / str(theme_id or "").strip()
     if not source_dir.is_dir():
-        raise StoreError("unknown_template", f"Template pack not found: {template_id}", template_id=template_id)
+        raise StoreError("unknown_theme", f"Theme not found: {theme_id}", theme_id=theme_id)
 
-    verified = verify_pack(source_dir, require_manifest=True)
+    verified = verify_theme(source_dir, require_manifest=True)
     if not verified["ok"]:
         raise StoreError(
-            "invalid_template_pack",
+            "invalid_theme",
             "; ".join(verified["issues"]),
-            template_id=template_id,
+            theme_id=theme_id,
         )
 
     manifest_path = project / MANIFEST_REL
     prev_manifest = load(manifest_path, {}) or {}
-    prev_theme = ""
-    if isinstance(head, dict) and isinstance(head.get("template"), dict):
-        prev_theme = str(head["template"].get("template_id") or "")
-    elif isinstance(prev_manifest.get("template"), dict):
-        prev_theme = str(prev_manifest["template"].get("template_id") or "")
+    prev_theme = _read_prev_theme_id(head, prev_manifest)
 
     internal_dir = project / "_internal"
     internal_dir.mkdir(parents=True, exist_ok=True)
-    target_dir = internal_dir / "template_pack"
+    target_dir = internal_dir / "theme"
 
-    with _atomic_dir_transaction(target_dir, "template_pack") as (staging_dir, commit_swap):
+    with _atomic_dir_transaction(target_dir, "theme") as (staging_dir, commit_swap):
         shutil.copytree(source_dir, staging_dir)
-        staged_check = verify_pack(staging_dir, require_manifest=True)
+        staged_check = verify_theme(staging_dir, require_manifest=True)
         if not staged_check["ok"]:
-            raise StoreError("invalid_template_pack", "; ".join(staged_check["issues"]))
+            raise StoreError("invalid_theme", "; ".join(staged_check["issues"]))
         commit_swap()
 
         tokens_path = target_dir / "tokens.css"
         tokens_css_text = tokens_path.read_text(encoding="utf-8")
         applied_at = datetime.now(timezone.utc).isoformat()
-        template_ref = {
-            "template_id": verified["template_id"],
+        theme_ref = {
+            "theme_id": verified["theme_id"],
+            "template_id": verified["theme_id"],
             "label": verified["label"],
             "surface_mode": verified["surface_mode"],
             "density_default": verified["density_default"],
             "pack_sha256": verified["pack_sha256"],
-            "tokens_path": "_internal/template_pack/tokens.css",
-            "spec_path": "_internal/template_pack/SPEC.md",
-            "layouts_path": "_internal/template_pack/layouts.json",
+            "tokens_path": f"{PROJECT_THEME_REL}/tokens.css",
+            "spec_path": f"{PROJECT_THEME_REL}/SPEC.md",
             "applied_at": applied_at,
         }
 
         manifest = load(manifest_path, {})
         if not isinstance(manifest, dict):
             manifest = {}
-        manifest["template"] = template_ref
+        manifest["theme"] = theme_ref
         atomic(manifest_path, encoded(manifest))
 
         reskinned, committed, dirty_skipped, recompiled_slots, dirty_slots_protected = _reskin_project_slides(
@@ -717,12 +794,12 @@ def apply_template_locked(project, head, template_id, *, library_dir=None, opera
         audit = {
             "pending": True,
             "from_theme": prev_theme,
-            "to_theme": verified["template_id"],
+            "to_theme": verified["theme_id"],
             "reskinned_at": applied_at,
             "dirty_slots_protected": list(dirty_slots_protected),
         }
         if isinstance(head, dict):
-            head["template"] = template_ref
+            head["theme"] = theme_ref
             head["theme_visual_audit"] = audit
             head["updated_at"] = applied_at
 
@@ -741,12 +818,12 @@ def apply_template_locked(project, head, template_id, *, library_dir=None, opera
         "dirty_slots_protected": dirty_slots_protected,
         "theme_visual_audit": audit,
         **({"operation_id": operation_id} if operation_id else {}),
-        **template_ref,
+        **theme_ref,
     }
 
 
-def apply_template(project_dir, template_id, *, library_dir=None):
-    """Validate, atomically install a template pack, reskin `:root`, and recompile clean slots."""
+def apply_theme(project_dir, theme_id, *, library_dir=None):
+    """Validate, atomically install a Theme into `_internal/theme/`, reskin `:root`, and recompile clean slots."""
     if not project_dir:
         raise StoreError("invalid_project", "Project directory is required")
     project = Path(project_dir).resolve()
@@ -757,82 +834,108 @@ def apply_template(project_dir, template_id, *, library_dir=None):
     if head_path.is_file():
         with locked(project):
             head = init_store_head(project)
-            result = apply_template_locked(project, head, template_id, library_dir=library_dir)
+            result = apply_theme_locked(project, head, theme_id, library_dir=library_dir)
             _sync_working_views(project, head, force_keys=tuple(result.get("committed_pages") or ()))
             atomic(head_path, encoded(head))
             return result
-    return apply_template_locked(project, None, template_id, library_dir=library_dir)
+    return apply_theme_locked(project, None, theme_id, library_dir=library_dir)
 
 
-def _set_theme_name_in_css(css_path, template_id):
+def audit_done_locked(head, *, note=None, task_id=None, resolved_at=None):
+    """Explicitly clear `theme_visual_audit.pending` inside caller-held store lock."""
+    audit = head.get("theme_visual_audit")
+    if not isinstance(audit, dict):
+        audit = {"pending": False}
+        head["theme_visual_audit"] = audit
+    was_pending = audit.get("pending") is True
+    ts = resolved_at or datetime.now(timezone.utc).isoformat()
+    audit["pending"] = False
+    if was_pending:
+        audit["resolved_at"] = ts
+        if task_id:
+            audit["resolved_by_task"] = task_id
+        else:
+            audit["resolved_by"] = "theme_audit_done"
+        if note:
+            audit["audit_note"] = str(note)
+        head["updated_at"] = ts
+    return was_pending, copy.deepcopy(audit)
+
+
+def audit_done(project_dir, *, note=None):
+    """Standalone `board.py theme audit-done <project>` command to clear Deferred Visual Audit explicitly."""
+    if not project_dir:
+        raise StoreError("invalid_project", "Project directory is required")
+    project = Path(project_dir).resolve()
+    if not project.is_dir():
+        raise StoreError("missing_project", f"Project directory not found: {project}")
+    head_path = project / STORE / "head.json"
+    if not head_path.is_file():
+        raise StoreError("missing_store", f"Board store not initialized: {project}")
+    with locked(project):
+        head = init_store_head(project)
+        was_pending, audit = audit_done_locked(head, note=note)
+        if was_pending:
+            atomic(head_path, encoded(head))
+    return {
+        "ok": True,
+        "project": str(project),
+        "was_pending": was_pending,
+        "cleared": was_pending,
+        "theme_visual_audit": audit,
+    }
+
+
+def _set_theme_name_in_css(css_path, theme_id):
     raw = css_path.read_text(encoding="utf-8")
     if re.search(r"--theme-name\s*:", raw):
-        updated = re.sub(r"(--theme-name\s*:\s*)[^;]+(;)", rf"\g<1>{template_id}\2", raw, count=1)
+        updated = re.sub(r"(--theme-name\s*:\s*)[^;]+(;)", rf"\g<1>{theme_id}\2", raw, count=1)
     else:
-        updated = raw.replace(":root {", f":root {{\n  --theme-name: {template_id};", 1)
+        updated = raw.replace(":root {", f":root {{\n  --theme-name: {theme_id};", 1)
     css_path.write_text(updated, encoding="utf-8")
 
 
-def _missing_declared_previews(pack_dir):
-    layouts_doc = load(pack_dir / "layouts.json", {})
-    if not isinstance(layouts_doc, dict):
-        return False
-    for item in layouts_doc.get("layouts", []):
-        if isinstance(item, dict):
-            rel = str(item.get("preview") or "").strip()
-            if rel and not (pack_dir / rel).is_file():
-                return True
-    return not (pack_dir / "previews").is_dir()
-
-
-def pack_template(source_dir, *, template_id=None, replace=False, library_dir=None):
-    """Validate and atomically pack an authored template directory into the template library."""
+def pack_theme(source_dir, *, theme_id=None, template_id=None, replace=False, library_dir=None):
+    """Validate and atomically pack a pure 2-file Theme (`tokens.css` + `SPEC.md`) into `assets/themes/`."""
     src = Path(source_dir).resolve()
     if not src.is_dir():
-        raise StoreError("missing_pack", f"Source template directory not found: {src}")
+        raise StoreError("missing_theme", f"Source theme directory not found: {src}")
     if list(src.rglob(".history")):
-        raise StoreError("invalid_template_pack", "Forbidden .history/ directory found in template pack")
+        raise StoreError("invalid_theme", "Forbidden .history/ directory found in theme directory")
 
     tokens, token_issues = _validate_tokens_css(src / "tokens.css")
     if token_issues:
-        raise StoreError("invalid_template_pack", "; ".join(token_issues))
+        raise StoreError("invalid_theme", "; ".join(token_issues))
 
-    tid = str(template_id or tokens.get("theme-name") or src.name).strip()
-    if not _TEMPLATE_ID_RE.fullmatch(tid):
-        raise StoreError("invalid_template_id", f"template_id must match ^[a-z0-9][a-z0-9-]{{1,62}}$, got {tid!r}")
+    explicit_id = theme_id or template_id
+    tid = str(explicit_id or tokens.get("theme-name") or src.name).strip()
+    if not _THEME_ID_RE.fullmatch(tid):
+        raise StoreError("invalid_theme_id", f"theme_id must match ^[a-z0-9][a-z0-9-]{{1,62}}$, got {tid!r}")
 
-    lib_dir = Path(library_dir).resolve() if library_dir else DEFAULT_LIBRARY_DIR.resolve()
+    lib_dir = Path(library_dir).resolve() if library_dir else DEFAULT_THEMES_DIR.resolve()
     lib_dir.mkdir(parents=True, exist_ok=True)
     dest_dir = lib_dir / tid
     if dest_dir.exists() and not replace:
-        raise StoreError("template_exists", f"Template '{tid}' already exists; pass --replace to overwrite", template_id=tid)
+        raise StoreError("theme_exists", f"Theme '{tid}' already exists; pass --replace to overwrite", theme_id=tid)
 
     with _atomic_dir_transaction(dest_dir, f"pack_{tid}") as (staging_dir, commit_swap):
         shutil.copytree(src, staging_dir, ignore=shutil.ignore_patterns("manifest.json", ".DS_Store"))
-        if template_id:
+        if explicit_id:
             _set_theme_name_in_css(staging_dir / "tokens.css", tid)
-        if _missing_declared_previews(staging_dir):
-            # Validate layouts/tokens first before launching Playwright render
-            pre_tokens, pre_token_issues = _validate_tokens_css(staging_dir / "tokens.css")
-            if pre_token_issues:
-                raise StoreError("invalid_template_pack", "; ".join(pre_token_issues))
-            if not (staging_dir / "layouts.json").is_file():
-                raise StoreError("invalid_template_pack", "Missing required file: layouts.json")
-            render_svg_previews(staging_dir)
 
-        manifest = write_manifest(staging_dir, template_id=tid)
-        verified = verify_pack(staging_dir, require_manifest=True)
+        manifest = write_manifest(staging_dir, theme_id=tid)
+        verified = verify_theme(staging_dir, require_manifest=True)
         if not verified["ok"]:
-            raise StoreError("invalid_template_pack", "; ".join(verified["issues"]))
+            raise StoreError("invalid_theme", "; ".join(verified["issues"]))
 
         commit_swap()
 
     return {
         "ok": True,
+        "theme_id": tid,
         "template_id": tid,
         "label": verified["label"],
         "surface_mode": verified["surface_mode"],
-        "layout_count": verified["layout_count"],
         "pack_sha256": manifest["pack_sha256"],
         "path": str(dest_dir),
     }

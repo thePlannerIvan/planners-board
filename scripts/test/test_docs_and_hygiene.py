@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -58,7 +59,7 @@ def _find_prohibitive_lines(text):
 
 
 class GlossaryAndAdrTests(unittest.TestCase):
-    def test_purified_glossary_and_five_adrs_are_present(self):
+    def test_purified_glossary_and_twelve_adrs_are_present(self):
         glossary = SKILL_ROOT / "GLOSSARY.md"
         self.assertTrue(glossary.is_file(), "GLOSSARY.md must be migrated into planners-board")
         glossary_text = glossary.read_text(encoding="utf-8")
@@ -78,6 +79,8 @@ class GlossaryAndAdrTests(unittest.TestCase):
             "Instant Reskin",
             "Deferred Visual Audit",
             "Session Lease",
+            "门禁（Gate）",
+            "守卫（Guard）",
         ):
             self.assertIn(term, glossary_text)
 
@@ -92,6 +95,9 @@ class GlossaryAndAdrTests(unittest.TestCase):
             "0007-board-scoped-session-lease-for-antigravity-wakeup.md",
             "0008-curated-chart-presets-over-raw-vegalite.md",
             "0009-workbench-design-tokens-and-intake-decoupling.md",
+            "0010-thin-core-gate-and-visual-qa-boundary.md",
+            "0011-asymmetric-text-guard-and-ledger-overlay.md",
+            "0012-decoupled-themes-shared-layouts-and-token-driven-slots.md",
         )
         for name in expected_adrs:
             adr_path = adr_dir / name
@@ -122,7 +128,7 @@ class SkillEntryAndReadmeTests(unittest.TestCase):
         self.assertIn("Lawyif@163.com", raw)
         self.assertIn(ATTRIBUTION_EXEMPT_FRAGMENT, raw)
 
-        # Unified N >= 1 playbook + CLI + Completion Criteria + 3 disclosed references
+        # Unified N >= 1 playbook + v2.0 CLI + Completion Criteria + 3 disclosed references
         for token in (
             "scripts/board.py",
             "--help",
@@ -135,13 +141,16 @@ class SkillEntryAndReadmeTests(unittest.TestCase):
             "update-copy",
             "sync-upstream",
             "asset",
-            "template",
+            "theme",
+            "audit-done",
             "slot",
             "check",
             "review",
             "wait",
             "export",
             "resolve",
+            "added_text",
+            "Visual QA",
             "Completion",
             "references/design_craft.md",
             "references/slots.md",
@@ -149,6 +158,15 @@ class SkillEntryAndReadmeTests(unittest.TestCase):
             "GLOSSARY.md",
         ):
             self.assertIn(token, body, f"SKILL.md missing {token}")
+
+        # Zero pre-v2.0 sediment in SKILL.md
+        self.assertNotRegex(
+            body,
+            r"\|\s*`template`\s*\||\btemplate\s+(?:list|apply|extract|pack|verify)\b",
+            "SKILL.md must use v2.0 `theme` CLI instead of retired `template`",
+        )
+        self.assertNotIn("verdictRail", raw, "SKILL.md must not mention retired verdictRail")
+        self.assertNotIn("DOCX", body, "SKILL.md must not advertise retired built-in DOCX intake")
 
         # Positive-only discipline
         self.assertEqual(_find_prohibitive_lines(body), [], "SKILL.md must use positive wording")
@@ -167,6 +185,12 @@ class SkillEntryAndReadmeTests(unittest.TestCase):
             self.assertIn(theme_id, text)
         for item in (
             "scripts/board.py",
+            "board.py theme list",
+            "board.py theme apply",
+            "board.py theme extract",
+            "assets/themes/",
+            "assets/layouts/",
+            "0001..0012",
             "V",
             "M",
             "Esc",
@@ -178,6 +202,7 @@ class SkillEntryAndReadmeTests(unittest.TestCase):
             "Shift",
         ):
             self.assertIn(item, text, f"README.md missing {item}")
+        self.assertNotIn("board.py template ", text, "README.md must use v2.0 `board.py theme` CLI")
 
 
 class DisclosedReferencesAndHygieneTests(unittest.TestCase):
@@ -207,6 +232,13 @@ class DisclosedReferencesAndHygieneTests(unittest.TestCase):
             self.assertNotIn(":root {", content, f"{name} should not duplicate tokens.css :root blocks")
             self.assertNotIn("--base-order", content, f"{name} should not duplicate --help CLI flags")
             self.assertNotIn("--operation-id", content, f"{name} should not duplicate --help CLI flags")
+            # Zero pre-v2.0 sediment
+            self.assertNotIn("verdictRail", content, f"{name} must not mention retired verdictRail")
+            self.assertNotRegex(
+                content,
+                r"\btemplate\s+(?:list|apply|extract|pack|verify)\b",
+                f"{name} must use v2.0 `theme` CLI instead of retired `template`",
+            )
 
         craft = (refs_dir / "design_craft.md").read_text(encoding="utf-8")
         for keyword in (
@@ -216,25 +248,79 @@ class DisclosedReferencesAndHygieneTests(unittest.TestCase):
             "High-Density Consulting Ledger & Grid",
             "Low-Density Spotlight & Manifesto",
             "var(--",
+            'data-slot-export="image"',
+            'data-role="chrome"',
+            "axis-tick",
+            "decorative",
+            "Visual QA",
         ):
             self.assertIn(keyword, craft, f"design_craft.md missing {keyword}")
 
         slots_doc = (refs_dir / "slots.md").read_text(encoding="utf-8")
-        for keyword in ("anchored", "elk", "ranked-bar", "line", "stacked-bar", "grouped-bar", "quadrant", "var(--", "data-slot-hash", "Visual QA"):
+        for keyword in (
+            "anchored",
+            "elk",
+            "ranked-bar",
+            "line",
+            "stacked-bar",
+            "grouped-bar",
+            "quadrant",
+            "quadrantLabels",
+            "tl",
+            "tr",
+            "bl",
+            "br",
+            "highlight",
+            "var(--",
+            'data-slot-export="native"',
+            "data-slot-hash",
+            "LAYOUT_ASPECT_MISMATCH",
+            "Visual QA",
+        ):
             self.assertIn(keyword, slots_doc, f"slots.md missing {keyword}")
+        self.assertNotIn('"role": "apex"', slots_doc, "slots.md must not use retired apex diagram role")
+        self.assertNotIn("allowBentoCard", slots_doc, "slots.md must not mention retired allowBentoCard")
+
         json_blocks = re.findall(r"```json\s*\n(.*?)\n```", slots_doc, re.S)
         self.assertGreaterEqual(len(json_blocks), 7, "slots.md should include minimal JSON specs for anchored, elk, and 5 chart kinds")
-        for idx, block in enumerate(json_blocks):
-            json.loads(block)  # Validate JSON syntax
+        default_tokens = SKILL_ROOT / "assets" / "themes" / "editorial-wireframe" / "tokens.css"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for idx, block in enumerate(json_blocks):
+                parsed = json.loads(block)  # Validate JSON syntax
+                engine = parsed.get("engine")
+                self.assertIn(engine, ("diagram", "chart"), f"slots.md JSON block #{idx + 1} missing valid engine")
+                bundle = SKILL_ROOT / "scripts" / "lib" / f"slot_{engine}.mjs"
+                spec_path = Path(tmpdir) / f"spec_{idx}.json"
+                spec_path.write_text(block, encoding="utf-8")
+                proc = subprocess.run(
+                    ["node", str(bundle), "--spec", str(spec_path), "--theme", str(default_tokens)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"slots.md JSON example #{idx + 1} ({engine}) failed live compiler validation: {proc.stderr}",
+                )
 
         workflow = (refs_dir / "workflow.md").read_text(encoding="utf-8")
         for keyword in (
             "by-page.md",
+            "pages.json",
+            "/docx",
             "planners-fact-check",
+            "sync-upstream",
             "Text Guard",
+            "added_text",
+            "update-copy",
             "Asset Guard",
-            "template extract",
+            "theme extract",
+            "theme pack",
+            "theme verify",
+            "audit-done",
             "Golden Layout",
+            "assets/themes/",
+            "assets/layouts/",
             "export",
             ".planners/preferences.md",
             "SPEC.md",
@@ -243,8 +329,8 @@ class DisclosedReferencesAndHygieneTests(unittest.TestCase):
 
         adr_files = sorted((SKILL_ROOT / "docs" / "adr").glob("*.md"))
         spec_files = sorted((SKILL_ROOT / "docs" / "specs").glob("*.md"))
-        self.assertGreaterEqual(len(adr_files), 9, "Expected 9 ADR files under docs/adr/")
-        self.assertGreaterEqual(len(spec_files), 3, "Expected spec files under docs/specs/")
+        self.assertGreaterEqual(len(adr_files), 12, "Expected at least 12 ADR files under docs/adr/")
+        self.assertGreaterEqual(len(spec_files), 4, "Expected at least 4 spec files under docs/specs/")
 
         active_docs = [
             SKILL_ROOT / "SKILL.md",
@@ -298,27 +384,42 @@ class DisclosedReferencesAndHygieneTests(unittest.TestCase):
 
 
 class EvalsAndGatesTests(unittest.TestCase):
-    def test_evals_json_has_four_core_regression_cases(self):
+    def test_evals_json_has_core_v2_regression_cases(self):
         evals_path = SKILL_ROOT / "evals" / "evals.json"
         self.assertTrue(evals_path.is_file(), "Missing evals/evals.json")
         doc = json.loads(evals_path.read_text(encoding="utf-8"))
         cases = doc.get("evals") or doc.get("cases")
         self.assertIsInstance(cases, list)
-        self.assertEqual(len(cases), 4, f"Expected 4 regression cases, got {len(cases)}")
+        self.assertGreaterEqual(len(cases), 4, f"Expected at least 4 regression cases, got {len(cases)}")
 
-        joined = json.dumps(cases, ensure_ascii=False)
+        joined = "\n".join(
+            str(item)
+            for case in cases
+            for val in case.values()
+            for item in (val if isinstance(val, list) else [val])
+        )
         for required_concept in (
             "Deck Blueprint",
             "Visual QA",
             "Workbench",
             "Text Guard",
+            "added_text",
             "错别字",
             "Surface Grammar",
+            "theme apply",
+            "audit-done",
             "LAYOUT_ASPECT_MISMATCH",
             "export --format both",
             "by-page.md",
+            "pages.json",
+            "/docx",
+            'data-slot-export="image"',
+            "role",
+            "shape",
         ):
             self.assertIn(required_concept, joined, f"evals.json missing coverage for {required_concept}")
+        self.assertNotIn("template apply", joined, "evals.json must use v2.0 `theme apply` instead of `template apply`")
+        self.assertNotIn("verdictRail", joined, "evals.json must not mention retired verdictRail")
 
     def test_lint_skill_and_validate_library_pass_cleanly(self):
         if VALIDATE_LIBRARY.is_file():

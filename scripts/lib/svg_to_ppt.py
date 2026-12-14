@@ -1,11 +1,13 @@
 """Native DrawingML SVG -> PPTX converter with ghost filtering and slot PNG fallback."""
 from dataclasses import dataclass, field
+import io
 import json
 import math
 import os
 from pathlib import Path
 import re
 import tempfile
+from typing import Optional
 from urllib.parse import unquote, urlparse
 import xml.etree.ElementTree as ET
 
@@ -20,6 +22,8 @@ from pptx.parts.image import Image as PptxImage
 from pptx.util import Emu, Inches, Pt
 
 from lib.canvas_frame import Canvas, FRAME_H_INT, FRAME_W_INT
+from lib.common import decode_data_uri
+from lib.css_color import parse_css_color
 from lib.svg_geometry import (
     _parse_path_to_points,
     compose_axis_aligned,
@@ -39,13 +43,6 @@ _URL_REF_RE = re.compile(r"url\(\s*['\"]?#(.+?)['\"]?\s*\)")
 _NON_AXIS_TRANSFORMS = ("rotate(", "skew(", "skewx(", "skewy(", "matrix(")
 _COMPLEX_SLOT_TAGS = frozenset({"foreignobject", "use", "mask", "pattern", "filter", "marker"})
 _COMPLEX_SLOT_ATTRS = frozenset({"filter", "mask", "marker-start", "marker-mid", "marker-end", "marker"})
-
-_NAMED_COLORS = {
-    "white": (255, 255, 255),
-    "black": (0, 0, 0),
-    "red": (230, 0, 18),
-    "transparent": None,
-}
 
 
 def _local_tag(node):
@@ -189,7 +186,6 @@ def _is_hidden(node):
 
 def _subtree_exceeds_drawingml(g_node, defs_info):
     """Detect SVG features inside a <g data-slot-id> that exceed native DrawingML fidelity."""
-    is_chart_slot = (g_node.attrib.get("data-slot-engine") or "").strip().lower() == "chart"
     for node in g_node.iter():
         if _is_hidden(node):
             continue
@@ -204,11 +200,10 @@ def _subtree_exceeds_drawingml(g_node, defs_info):
         tf = (node.attrib.get("transform") or "").lower()
         if any(name in tf for name in _NON_AXIS_TRANSFORMS):
             return True
-        if not is_chart_slot:
-            clip_attr = node.attrib.get("clip-path") or ""
-            m_clip = _URL_REF_RE.search(clip_attr)
-            if m_clip and m_clip.group(1) in defs_info["complex_clips"]:
-                return True
+        clip_attr = node.attrib.get("clip-path") or ""
+        m_clip = _URL_REF_RE.search(clip_attr)
+        if m_clip and m_clip.group(1) in defs_info["complex_clips"]:
+            return True
         for attr in ("fill", "stroke"):
             val = node.attrib.get(attr) or ""
             m_url = _URL_REF_RE.search(val)
@@ -342,57 +337,33 @@ class _SlideContext:
     warnings: list = field(default_factory=list)
     image_fallback_slots: list = field(default_factory=list)
     strict_missing_images: bool = True
+    tmp_dir: Optional[Path] = None
 
     def to_in(self, px):
         return float(px) * self.scale
 
 
-def _parse_color_alpha(color_val, grad_map):
-    if not color_val or color_val == "none":
+def _parse_color_alpha(color_val, grad_map, _seen=None):
+    if not color_val:
         return None, 1.0
     c = str(color_val).strip()
-    if c.startswith("url("):
+    if not c or c.lower() == "none":
+        return None, 1.0
+    if c.lower().startswith("url("):
         m = _URL_REF_RE.match(c)
         if m:
-            fb = grad_map.get(m.group(1))
-            if fb:
-                return _parse_color_alpha(fb, grad_map)
+            gid = m.group(1)
+            seen = _seen or set()
+            if gid not in seen:
+                fb = grad_map.get(gid)
+                if fb:
+                    return _parse_color_alpha(fb, grad_map, seen | {gid})
         return None, 1.0
-    low = c.lower()
-    if low.startswith("rgba("):
-        try:
-            parts = [p.strip() for p in c[5:].rstrip(")").split(",")]
-            r, g, b = int(float(parts[0])), int(float(parts[1])), int(float(parts[2]))
-            a = max(0.0, min(1.0, float(parts[3]))) if len(parts) > 3 else 1.0
-            return RGBColor(r, g, b), a
-        except Exception:
-            return None, 1.0
-    if low.startswith("rgb("):
-        try:
-            parts = [int(float(p.strip())) for p in c[4:].rstrip(")").split(",")]
-            return RGBColor(parts[0], parts[1], parts[2]), 1.0
-        except Exception:
-            return None, 1.0
-    if low in _NAMED_COLORS:
-        rgb = _NAMED_COLORS[low]
-        return (RGBColor(*rgb), 1.0) if rgb else (None, 0.0)
-    hex_str = c.lstrip("#")
-    if len(hex_str) == 3:
-        hex_str = "".join(ch * 2 for ch in hex_str)
-    if len(hex_str) == 8:
-        try:
-            return (
-                RGBColor(int(hex_str[0:2], 16), int(hex_str[2:4], 16), int(hex_str[4:6], 16)),
-                int(hex_str[6:8], 16) / 255.0,
-            )
-        except ValueError:
-            return None, 1.0
-    if len(hex_str) == 6:
-        try:
-            return RGBColor(int(hex_str[0:2], 16), int(hex_str[2:4], 16), int(hex_str[4:6], 16)), 1.0
-        except ValueError:
-            return None, 1.0
-    return None, 1.0
+    parsed = parse_css_color(c)
+    if parsed is None:
+        return None, 1.0
+    r, g, b, a = parsed
+    return RGBColor(r, g, b), a
 
 
 def _find_spPr(shape):
@@ -512,25 +483,34 @@ def _apply_fill_stroke(shape, node, ctx, inherited, parent_opacity):
     if hasattr(shape, "line"):
         if stroke_val and stroke_val != "none":
             rgb, stroke_rgba_alpha = _parse_color_alpha(stroke_val, ctx.defs_info["grad_map"])
-            if rgb:
-                shape.line.color.rgb = rgb
-            sw = _parse_svg_num(stroke_width, 1.0)
-            line_pt = sw * ctx.font_scale
-            shape.line.width = Pt(line_pt)
-            if line_pt < MIN_STROKE_PT - 1e-4:
-                ctx.warnings.append(f"stroke-width {sw:g} converts to {line_pt:.2f}pt (< {MIN_STROKE_PT}pt)")
-            if stroke_dasharray and stroke_dasharray != "none":
-                parts = [_parse_svg_num(p, 0.0) for p in re.split(r"[\s,]+", str(stroke_dasharray).strip()) if p]
-                shape.line.dash_style = MSO_LINE.ROUND_DOT if (parts and parts[0] <= sw * 1.5) else MSO_LINE.DASH
             so = elem_opacity * stroke_rgba_alpha
             if stroke_opacity_val is not None:
                 so *= _parse_svg_num(stroke_opacity_val, 1.0)
-            if so < 1.0:
-                ln_el = shape._element.find(".//" + qn("a:ln"))
-                if ln_el is not None:
-                    sf = ln_el.find(qn("a:solidFill"))
-                    if sf is not None:
-                        _set_solid_alpha(sf.find(qn("a:srgbClr")), so)
+            if rgb and so > 0.0:
+                shape.line.color.rgb = rgb
+                sw = _parse_svg_num(stroke_width, 1.0)
+                line_pt = sw * ctx.font_scale
+                shape.line.width = Pt(line_pt)
+                if line_pt < MIN_STROKE_PT - 1e-4:
+                    ctx.warnings.append(f"stroke-width {sw:g} converts to {line_pt:.2f}pt (< {MIN_STROKE_PT}pt)")
+                if stroke_dasharray and stroke_dasharray != "none":
+                    parts = [_parse_svg_num(p, 0.0) for p in re.split(r"[\s,]+", str(stroke_dasharray).strip()) if p]
+                    shape.line.dash_style = MSO_LINE.ROUND_DOT if (parts and parts[0] <= sw * 1.5) else MSO_LINE.DASH
+                if so < 1.0:
+                    ln_el = shape._element.find(".//" + qn("a:ln"))
+                    if ln_el is not None:
+                        sf = ln_el.find(qn("a:solidFill"))
+                        if sf is not None:
+                            _set_solid_alpha(sf.find(qn("a:srgbClr")), so)
+            else:
+                spPr = _find_spPr(shape)
+                if spPr is not None:
+                    ln_el = spPr.find(qn("a:ln"))
+                    if ln_el is None:
+                        ln_el = etree.SubElement(spPr, qn("a:ln"))
+                    else:
+                        _clear_fills(ln_el)
+                    etree.SubElement(ln_el, qn("a:noFill"))
         else:
             spPr = _find_spPr(shape)
             if spPr is not None:
@@ -542,6 +522,64 @@ def _apply_fill_stroke(shape, node, ctx, inherited, parent_opacity):
                 etree.SubElement(ln_el, qn("a:noFill"))
 
     _remove_shadow(shape)
+
+
+_PPTX_NATIVE_MIME_EXT = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/gif": ".gif",
+    "image/bmp": ".bmp",
+    "image/tiff": ".tiff",
+}
+
+
+def _sniff_native_image_ext(data, mime_type=""):
+    if mime_type in _PPTX_NATIVE_MIME_EXT:
+        return _PPTX_NATIVE_MIME_EXT[mime_type]
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return ".png"
+    if data[:2] == b"\xff\xd8":
+        return ".jpg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return ".gif"
+    if data[:2] == b"BM":
+        return ".bmp"
+    if data[:4] in (b"II*\x00", b"MM\x00*"):
+        return ".tiff"
+    return None
+
+
+def _materialize_data_uri_image(href, tmp_dir=None):
+    """Decode a data: URI image to a temporary file readable by python-pptx (caller unlinks)."""
+    mime_type, data = decode_data_uri(href)
+    ext = _sniff_native_image_ext(data, mime_type)
+    out_bytes = data
+    if ext is None:
+        try:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(data)) as img:
+                buf = io.BytesIO()
+                img.save(buf, format="PNG")
+                out_bytes = buf.getvalue()
+                ext = ".png"
+        except Exception as exc:
+            raise ValueError(f"unsupported or corrupt image data ({mime_type or 'unknown'}): {exc}") from exc
+
+    fd, tmp_name = tempfile.mkstemp(prefix="pb-data-img-", suffix=ext, dir=str(tmp_dir) if tmp_dir else None)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(out_bytes)
+        PptxImage.from_file(tmp_name)
+        return tmp_name
+    except Exception as exc:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        raise ValueError(f"unreadable data URI image ({mime_type or ext}): {exc}") from exc
 
 
 def _resolve_image_path(href, svg_dir):
@@ -950,22 +988,41 @@ def _add_elements(slide, parent_node, transform, parent_opacity, inherited, ctx)
             if raw_w <= 0.2 or raw_h <= 0.2:
                 continue
             href = node.attrib.get("href") or node.attrib.get("{http://www.w3.org/1999/xlink}href")
-            img_path = _resolve_image_path(href, ctx.svg_dir)
-            if not img_path or not os.path.isfile(img_path):
-                msg = f"image not found: {href}"
-                if ctx.strict_missing_images:
-                    ctx.errors.append(msg)
-                else:
-                    ctx.warnings.append(msg)
-                continue
             preserve = node.attrib.get("preserveAspectRatio", "xMidYMid meet")
             if preserve.strip() == "none":
-                ctx.errors.append(f"image requests preserveAspectRatio='none': {href}")
+                ctx.errors.append(f"image requests preserveAspectRatio='none': {href[:80] if href else href}")
                 continue
-            pic = _add_fitted_picture(
-                slide, img_path, ctx.to_in(raw_x), ctx.to_in(raw_y), ctx.to_in(raw_w), ctx.to_in(raw_h), preserve
-            )
-            _remove_shadow(pic)
+            temp_img_path = None
+            try:
+                if href and href.strip().lower().startswith("data:"):
+                    try:
+                        img_path = temp_img_path = _materialize_data_uri_image(href.strip(), tmp_dir=ctx.tmp_dir)
+                    except ValueError as exc:
+                        msg = f"invalid data URI image: {exc}"
+                        if ctx.strict_missing_images:
+                            ctx.errors.append(msg)
+                        else:
+                            ctx.warnings.append(msg)
+                        continue
+                else:
+                    img_path = _resolve_image_path(href, ctx.svg_dir)
+                    if not img_path or not os.path.isfile(img_path):
+                        msg = f"image not found: {href}"
+                        if ctx.strict_missing_images:
+                            ctx.errors.append(msg)
+                        else:
+                            ctx.warnings.append(msg)
+                        continue
+                pic = _add_fitted_picture(
+                    slide, img_path, ctx.to_in(raw_x), ctx.to_in(raw_y), ctx.to_in(raw_w), ctx.to_in(raw_h), preserve
+                )
+                _remove_shadow(pic)
+            finally:
+                if temp_img_path and os.path.exists(temp_img_path):
+                    try:
+                        os.unlink(temp_img_path)
+                    except OSError:
+                        pass
 
 
 def convert_svgs_to_pptx(
@@ -1083,6 +1140,7 @@ def convert_svgs_to_pptx(
                 defs_info=defs_info,
                 slot_images=slot_images,
                 strict_missing_images=strict_missing_images,
+                tmp_dir=tmp_path,
             )
             _add_elements(slide, root, (0.0, 0.0, 1.0, 1.0), 1.0, {}, ctx)
 

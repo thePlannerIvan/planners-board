@@ -1,30 +1,33 @@
-# 工作流、守卫与偏好回流（Workflow & Guards）
+# 工作流、非对称守卫与主题解耦（Workflow & Guards）
 
-`<B>` 为 `planners-board` 根目录，命令统一通过 `python3 "<B>/scripts/board.py" <subcmd>` 调用。
+CLI：`python3 "<B>/scripts/board.py" <subcmd>`。
 
-## 1. 统一 `N >= 1` 接收与定调
+## 1. 严格声明式接收（`init`）与 `Deck Blueprint`
 
-- **单一入口与多源输入**：`python3 "<B>/scripts/board.py" init` 统一承接单页商业图（`N = 1`）与多页商业 Deck（`N > 1`），支持指定任意画幅（默认 `1920×1080`）：
-  - **上游纯净文档逐页稿（`by-page.md`）**：自动经 `planners-fact-check` 的 `fact-check.mjs gate` 校验严格 `fact-audit/1.1.0`（含原始字节 SHA-256 一致性）与 `by-page.assets.json` 图片完整性，绑定受保护正文（`copy_confirmed: true`）与来源资产。上游 `by-page.md` 合法修订并重新通过 `planners-fact-check` 后，运行 `python3 "<B>/scripts/board.py" sync-upstream <project>` 同步重绑上游基线。
-  - **直接材料 / 图片目录 / 一句话需求**：Markdown、DOCX、平铺图片目录或 `--title` 直接规整进 `page_content.json` 与 `source_assets.json`；多源复杂研究需先建立来源台账（Source Index）时委派 `planners-bypage`。
-- **`Deck Blueprint` 视觉节奏与母版锁定**：开画前锁定风格领词（Style Leading Words）、整套主辅色阶、字阶与逐页「密度模式 × 视觉焦点 × 插槽选型」；多章节并行委派子代理前，先锁定重复页型（如幕序页、双栏对比页）的共用 `Golden Layout` 骨架；`N = 1` 自然收束为一句话定调（风格、焦点与插槽选型）。
+`init` 承接 `N >= 1`（默认 `1920×1080`，支持任意画幅），严格接受 4 类输入：
 
-## 2. 双守卫、资产生命周期与并行自检
+- **受控逐页稿（`by-page.md`）**：须含 `contract: planners-doc/2` 与 `doc: by-page`；自动经 `planners-fact-check` 验真同目录 `fact-audit.json`（`fact-audit/1.1.0` 字节 SHA-256 一致且零阻断）与 `by-page.assets.json`（`doc-assets/1`），锁定 `copy_confirmed: true` 与源图。修订数字或事实限定时先经 `planners-fact-check` 复核上游稿，再跑 `sync-upstream <project>` 重绑基线并清理已删页。
+- **结构化清单（`pages.json`）**：非空 `pages` 数组（必填 `title`，可选 `content`/`mode`/`chapter`/`notes`/`source_assets`/`copy_confirmed`），原样入库。散乱 Markdown/Brief 对齐页纲整理为 `pages.json`；Word（`.docx`）先调 `/docx` 解包正文、表格与图片再整理 `pages.json`；多源调研建来源台账与事实核查委派 `planners-bypage`。
+- **平铺图片目录 / `--title`**：图集直接入库绑定初始页；`--title` 极速建单页。
 
-工作视图直接落在 `slides/<page_key>.svg`；主控运行 `python3 "<B>/scripts/board.py" check` 会原子入库、校验双守卫并渲染 PNG 与总览图，多子代理并行作画阶段各自调用 `python3 "<B>/scripts/board.py" check --pages <k> --lint-only` 完成只读语法与双守卫预检。
+**`Deck Blueprint`**：开画前锁定 `Style Leading Words`、色阶、字阶与逐页「密度 × 焦点 × 插槽」；并行委派前锁定重复页型共用 `Golden Layout`；`N = 1` 收束为一句话定调。
 
-- **`Text Guard` 与确认改字通路**：`data-role="chrome"` 专用于页码与页眉页脚角标，`data-role="axis-tick"` 专用于坐标轴数字与刻度；图表数据标签与架构说明文本受基线保护。若发现疑似错别字或经用户同意需增补图注/重写文案，在取得明确同意后运行 `python3 "<B>/scripts/board.py" update-copy --page <k> --confirmed-by-user` 原子更新基线（默认保留其余工作台手工改字）。
-- **`Asset Guard` 与后置配图检查**：保护工作台最新替换并冻结的 `kind=image` 本地资产，防止回写覆盖用户换图；项目中途新增图片先经 `python3 "<B>/scripts/board.py" asset add <project> <file> --page <k>` 登记，并用 `python3 "<B>/scripts/board.py" asset list` 核对像素宽高与安全 `slice` 比例范围后再落框。
-- **自由几何排版**：局部改版在原 `slides/<page_key>.svg` 上就地微调以自然保留人工拖拽位置；需要整页重排或切换骨架时直接重新计算干净坐标。
+## 2. 非对称 `Text Guard`、`Asset Guard` 与并行预检
 
-## 3. `Instant Reskin` 与轻量模板提炼
+工作视图在 `slides/<page_key>.svg`；主控运行 `check` 原子入库、守卫/门禁校验并出高清 PNG 与总览图；并行子代理用 `check --pages <k> --lint-only` 只读预检。
 
-- **零模型即时换肤与 `Deferred Visual Audit`**：用户在工作台点击 `Theme` 时，前端直接执行 `Instant Reskin`（更新 `:root` 令牌、按旁存 `Slot Spec` 自动重编未手改插槽、保留用户手改过的插槽并自动入库可回退版本），同时静默在版本库挂起 `theme_visual_audit.pending`。模型下次被常规修改任务唤醒时，先看总览图并逐张检查异常页单页 PNG 微调，在 `resolve` 时清零该标记。
-- **快速借鉴参考风格**：运行 `python3 "<B>/scripts/board.py" template extract` 从客户 PPTX、PDF 或图片目录一键抽出 `contact_sheet.png` 样张总览与真实色板/字阶事实，目检样张后即可开画。
-- **模板三件套**：`tokens.css`（唯一视觉造型语法 Surface Grammar 真源）+ 精简 `SPEC.md`（<= 40 行风格领词、留白与强调比例及边界）+ 结构不重复准入的 `Golden Layout`（`layouts/*.svg`）。新创意版式只要在空间与信息拓扑上区别于已有版式即可通过 `template pack` / `template verify` 纳入；模板正式审阅直接复用主 `Workbench`。
+- **非对称 `Text Guard`（账本叠加）**：
+  - **硬阻断（`error`）**：① 保护工作台人工改字与显式删除（元素级锁；仅授权 `rewrite_elements` 被并发改写才报 `stale_task`，同页无关编辑可共存）；② 确认基线全部子句与数字须留在画布（叠加 `human_text_ledger`，底稿只读）。整页锁字由任务显式字段 `freeze_text: true` 触发。
+  - **透明新增（`added_text`）与角色豁免**：`data-role="chrome"`（页码/角标）与 `data-role="axis-tick"`（轴刻度）同时豁免文本守卫与对比度；`data-role="decorative"`（纯视觉非基线装饰字）仅豁免对比度。其余新增文本以 `COPY_ADDED_TEXT` `warning` 客观回显，限于极短结构引导词（箭头动词、序号）并在交付答复中全量透明列出；疑似错别字或新增论断/数字须先获用户确认再执行 `update-copy --page <k> --confirmed-by-user`。
+- **`Asset Guard` 与几何**：保护工作台替换冻结的本地图片与比例；中途加图先 `asset add <project> <file> --page <k>` 再 `asset list` 查尺寸与安全 `slice` 比例。局部改版就地微调保留人工坐标，整页重排直接重算坐标。
 
-## 4. `Workbench` 交付、`wait` 唤醒、按需导出与偏好回流
+## 3. 解耦 `Theme`、共享 `Golden Layout` 与 `Instant Reskin`
 
-- **默认交付终点与 `Session Lease` 自动唤醒**：运行 `python3 "<B>/scripts/board.py" review` 打开本地 `Workbench` 后，在无侧栏宿主中挂起 `python3 "<B>/scripts/board.py" wait <project>`（自动绑定会话 ID 与 3 秒心跳租约），浏览器提交任务或触发导出后即刻自动唤醒当前对话；挂入 DSH 侧栏时由侧栏自动接管租约，使旧 `wait` 干净退让（`superseded`）。核对待办 `resolve` 清零后停下等待审阅。
-- **按需双格式导出**：仅在用户明确要求导出或工作台触发导出时运行 `python3 "<B>/scripts/board.py" export --format pptx|pdf|both`。导出基于不可变冻结快照（`snapshot.json` + SHA-256 校验）：`pptx` 生成原生可编辑 DrawingML（超出原生表达边界的复杂插槽自动优雅降级为高清内嵌图，外围标题与结论保持可编辑）；`pdf` 由无头 Chromium 打印零字体替换矢量文档。
-- **无冲突偏好回流**：项目收尾时根据用户在工作台的改字、调色与位置修正提炼候选视觉偏好并呈交用户拍板；用户明确确认后，项目级通用偏好写入项目偏好记录（如 `.planners/preferences.md`），单模板边界写入对应模板 `SPEC.md`，保持项目与模板两处单一真源。
+- **物理分家与实时矢量画廊**：纯主题位于 `assets/themes/`（`tokens.css`、`SPEC.md`、`manifest.json`，`surface-grammar-theme/2`）；共享骨架位于 `assets/layouts/`（`assets/layouts/layouts.json` + 纯 `var(--token)` SVG，`golden-layouts/2`），工作台实时注入令牌渲染矢量缩略图。
+- **`Instant Reskin` 与显式兜底**：切换 `Theme` 时前端直刷令牌、重编未手改插槽并挂起 `theme_visual_audit.pending`。巡检调优后显式跑 `resolve --audit-done`（随待办）或 `theme audit-done <project>`（独立对话）清零。
+- **风格提取与主题打包**：外部 PPTX/PDF/图集跑 `theme extract <source> --project <project>` 得 `contact_sheet.png` 与色板字阶，目检后开画。新主题写 `tokens.css`（单值令牌）与 `SPEC.md`（<= 40 行，色值统一归 `tokens.css`），经 `theme pack` / `theme verify`（联检主题与共享骨架）入库；新通用骨架放入 `assets/layouts/` 并登记 `assets/layouts/layouts.json`。
+
+## 4. `Workbench` 交付、`wait`、按需导出与偏好回流
+
+- **交付与 `Session Lease`**：`resolve` 结项（缺省 `--result` 自动绑定各页头修订版）后 `review` 交付 `Workbench`；无侧栏宿主挂起 `wait <project>`（自动承接未确认待办/导出），DSH 侧栏打开时自动接管使旧 `wait` 退让（`superseded`）。
+- **按需导出与偏好回流**：仅显式要求或工作台触发时运行 `export --format pptx|pdf|both`（基于冻结 `snapshot.json` + SHA-256 校验，上游 `by-page.md` 同步记录语义变化）。收尾按工作台净改动摘要（文字、字号、字重、颜色、位置与图框尺寸）提炼候选偏好呈交确认：通用偏好写 `.planners/preferences.md`，单主题边界写对应 `SPEC.md`。

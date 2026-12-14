@@ -1,0 +1,11 @@
+{
+  "contract": "surface-grammar-theme/2",
+  "files": {
+    "SPEC.md": "1d0cb8aaf38f3b1b2e62894b40af57fbec592537fe9511368def283b8af6b4d1",
+    "tokens.css": "4b6234cc673937d7f61fb7ee228cb30f93ca826bcd31baff837212a2dbfcc2fb"
+  },
+  "label": "暗色座舱",
+  "pack_sha256": "fa0819a1de8e9df2b4d0613bfe3a49739c5fe2f65fc99cb76d73b5f035e327a8",
+  "surface_mode": "dark-cockpit",
+  "theme_id": "dark-cockpit"
+}

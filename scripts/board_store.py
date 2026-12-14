@@ -4,8 +4,8 @@ import copy
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
-import hashlib
 import json
+import math
 import mimetypes
 import os
 from pathlib import Path
@@ -21,20 +21,26 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from lib.canvas_frame import project_frame
-from lib.common import image_dimensions
+from lib.common import (
+    ALLOWED_IMAGE_EXTENSIONS,
+    atomic_bytes as atomic,
+    encode_json as encoded,
+    image_dimensions,
+    sha256_bytes as digest,
+)
 from lib.guards import (
     ID_ATTR,
     XLINK,
-    baseline_clauses,
-    extract_svg_text_runs,
+    analyze_baseline_copy,
+    diff_svg_text_runs,
+    evaluate_text_guard,
     join_text_element,
-    manuscript_text,
     norm_compact,
     verify_asset_guard,
-    verify_text_guard,
 )
 from lib.session_lease import public_lease_view
 from lib.svg_inline_view import prepare_inline_svg
+from lib.svg_style_inline import css_declarations, extract_custom_props, resolve_var_string
 
 STORE = "_internal/store"
 VIEW = "slides"
@@ -43,8 +49,8 @@ CONTENT_REL = "_internal/content/page_content.json"
 MANIFEST_REL = "_internal/manifest.json"
 SOURCE_ASSETS_REL = "_internal/source/source_assets.json"
 IMAGE_ASSET_DIRS = ("_internal/uploads", "_internal/source")
+MAX_HEAD_OPERATIONS = 128
 
-ALLOWED_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg")
 ALLOWED_PRESERVE_ASPECT_RATIOS = ("xMidYMid slice", "xMidYMid meet")
 KEY = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 LAYOUT_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
@@ -67,37 +73,9 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def digest(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def encoded(value):
-    return (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
-
-
 def load(path, default=None):
     p = Path(path)
     return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else default
-
-
-def atomic(path, data):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix="." + path.name)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(name, path)
-        directory = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
 
 
 def inside(root, value):
@@ -284,16 +262,33 @@ def view_bytes(root, revision):
     return xml(tree).encode("utf-8")
 
 
+def _sync_manifest_pages(root, head):
+    """Synchronize _internal/manifest.json page list with head['order'] when present."""
+    manifest_path = Path(root) / MANIFEST_REL
+    if not manifest_path.is_file():
+        return
+    manifest = load(manifest_path, {}) or {}
+    desired_pages = list(head["order"])
+    if manifest.get("pages") == desired_pages:
+        return
+    manifest["pages"] = desired_pages
+    atomic(manifest_path, encoded(manifest))
+
+
+def _sync_project_metadata(root, head):
+    """Keep page_content.json, manifest.json, and deleted page artifacts aligned with head."""
+    head.pop("collection_managed", None)
+    update_content_collection(root, head)
+    _sync_manifest_pages(root, head)
+    for key in head.get("deleted_pages", {}):
+        for directory, suffix in ((VIEW, ".svg"), (PNG, ".png")):
+            path = Path(root) / directory / (key + suffix)
+            if path.is_file():
+                path.unlink()
+
+
 def _sync_working_views(root, head, force_keys=()):
     """Synchronize working slides/<page_key>.svg without clobbering uncommitted model edits."""
-    if head.get("collection_managed"):
-        update_content_collection(root, head)
-        for key in head.get("deleted_pages", {}):
-            for directory, suffix in ((VIEW, ".svg"), (PNG, ".png")):
-                path = Path(root) / directory / (key + suffix)
-                if path.is_file():
-                    path.unlink()
-
     force_set = set(force_keys or ())
     for key in head["order"]:
         page_meta = head["pages"].get(key, {})
@@ -399,15 +394,31 @@ def _require_project_root(root):
     return resolved
 
 
-def read_wait_snapshot(root):
-    """Return store wakeup state (pending tasks, latest export request, visual audit) for wait polling."""
+def read_wait_snapshot(root, *, enrich_human_changes=False):
+    """Return lightweight store wakeup state (zero XML/asset hashing unless enrich_human_changes=True)."""
     root = _require_project_root(root)
     head = ensure(root) if not (root / STORE / "head.json").is_file() else (load(root / STORE / "head.json", {}) or {})
+    tasks = (
+        _projected_tasks(root, head, pending_only=False)
+        if enrich_human_changes
+        else copy.deepcopy(head.get("tasks") or {})
+    )
+    pages_summary = {
+        k: {"revision": (v or {}).get("revision")}
+        for k, v in (head.get("pages") or {}).items()
+        if isinstance(v, dict)
+    }
     return {
-        "tasks": _projected_tasks(root, head, pending_only=False),
+        "tasks": tasks,
+        "pages": pages_summary,
         "latest_export_request": copy.deepcopy(head.get("latest_export_request")),
         "theme_visual_audit": copy.deepcopy(head.get("theme_visual_audit") or {"pending": False}),
     }
+
+
+def enrich_wait_task(root, head, task):
+    """Lazily compute net human_changes for a single task at wakeup time."""
+    return _enrich_task_human_changes(root, head, task)
 
 
 def page_value(root, head, key):
@@ -453,24 +464,83 @@ def _dirty_working_pages(root, head):
     return dirty
 
 
-def _parse_font_size(node, tspans):
+STYLE_DIFF_ATTRS = ("font-size", "font-weight", "fill")
+IMAGE_GEOMETRY_DIFF_ATTRS = ("x", "y", "width", "height", "preserveAspectRatio")
+_INLINE_STYLE_STRIPPABLE_ATTRS = frozenset({"fill", "font-size", "font-weight", "font-family", "opacity"})
+
+
+def _parse_float_prefix(raw):
+    if raw is None:
+        return None
+    match = re.match(r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))", str(raw))
+    if not match:
+        return None
+    try:
+        val = float(match.group(1))
+    except ValueError:
+        return None
+    return val if math.isfinite(val) else None
+
+
+def _parse_font_size(node, tspans, custom_props=None):
+    props = custom_props or {}
     for target in (node, *tspans):
-        raw = (target.get("font-size") or "").strip()
-        match = re.match(r"^([0-9]+(?:\.[0-9]+)?)", raw)
-        if match:
-            return float(match.group(1))
+        style_decls = css_declarations(target.get("style"))
+        raw_style = style_decls.get("font-size")
+        if raw_style and props and "var(" in raw_style:
+            raw_style = resolve_var_string(raw_style, props)
+        val = _parse_float_prefix(raw_style)
+        if val is not None and val > 0:
+            return val
+        raw_attr = target.get("font-size")
+        if raw_attr and props and "var(" in raw_attr:
+            raw_attr = resolve_var_string(raw_attr, props)
+        val = _parse_float_prefix(raw_attr)
+        if val is not None and val > 0:
+            return val
     return 18.0
 
 
-def _resolve_dy_step(node, tspans):
-    for span in tspans[1:]:
+def _resolve_dy_step(node, tspans, custom_props=None):
+    for span in reversed(tspans):
         raw = (span.get("dy") or "").strip()
-        if raw and raw != "0":
+        val = _parse_float_prefix(raw)
+        if raw and val is not None and val > 0:
             return raw
-    return f"{round(_parse_font_size(node, tspans) * 1.4, 2):g}"
+    if len(tspans) >= 2:
+        y1 = _parse_float_prefix(tspans[-2].get("y"))
+        y2 = _parse_float_prefix(tspans[-1].get("y"))
+        if y1 is not None and y2 is not None and y2 > y1:
+            return f"{round(y2 - y1, 2):g}"
+    return f"{round(_parse_font_size(node, tspans, custom_props=custom_props) * 1.35, 2):g}"
 
 
-def _apply_text_lines(node, lines, text_edits_ledger):
+def _strip_conflicting_inline_style(node, patched_attrs):
+    """Strip inline style='' properties overridden by patched presentation attributes."""
+    raw_style = node.get("style")
+    if not raw_style:
+        return
+    strip_keys = {k.lower() for k in patched_attrs if k.lower() in _INLINE_STYLE_STRIPPABLE_ATTRS}
+    if not strip_keys:
+        return
+    kept = []
+    for piece in str(raw_style).split(";"):
+        part = piece.strip()
+        if not part:
+            continue
+        if ":" in part:
+            prop = part.split(":", 1)[0].strip()
+            key = prop if prop.startswith("--") else prop.lower()
+            if key in strip_keys:
+                continue
+        kept.append(part)
+    if kept:
+        node.set("style", "; ".join(kept))
+    else:
+        node.attrib.pop("style", None)
+
+
+def _apply_text_lines(node, lines, text_edits_ledger, custom_props=None):
     if (
         node.tag.split("}")[-1] != "text"
         or not isinstance(lines, list)
@@ -486,7 +556,7 @@ def _apply_text_lines(node, lines, text_edits_ledger):
             node.remove(child)
         node.text = lines[0]
         return []
-    step_dy = _resolve_dy_step(node, tspans)
+    step_dy = _resolve_dy_step(node, tspans, custom_props=custom_props)
     node.text = None
     if not tspans:
         tspan_tag = "{http://www.w3.org/2000/svg}tspan" if "}" in node.tag else "tspan"
@@ -590,10 +660,47 @@ def _ancestor_text_node(tree, target):
     return None
 
 
+def _record_human_text_edit(owner, owner_id, text_edits, authorized_rewrites, before_text, orig_existed_elsewhere):
+    """Record a browser text edit while preserving the earliest replaced original text."""
+    existing = text_edits.get(owner_id)
+    prev_rw = authorized_rewrites.pop(owner_id, None) if isinstance(authorized_rewrites, dict) else None
+    entry = {
+        "text": join_text_element(owner),
+        "updated_at": now(),
+    }
+    if isinstance(existing, dict) and "original_text" in existing:
+        entry["original_text"] = existing["original_text"]
+        entry["original_existed_elsewhere"] = bool(existing.get("original_existed_elsewhere"))
+        if existing.get("original_texts"):
+            entry["original_texts"] = list(existing["original_texts"])
+    else:
+        entry["original_text"] = before_text
+        entry["original_existed_elsewhere"] = bool(orig_existed_elsewhere)
+    if isinstance(prev_rw, dict) and prev_rw.get("original_texts"):
+        merged = list(entry.get("original_texts") or [])
+        for raw in prev_rw["original_texts"]:
+            if raw and raw not in merged:
+                merged.append(raw)
+        if merged:
+            entry["original_texts"] = merged
+    text_edits[owner_id] = entry
+
+
+def _other_svg_text_compact(tree, exclude_node):
+    return norm_compact(
+        "".join(
+            join_text_element(n)
+            for n in tree.iter()
+            if n.tag.split("}")[-1] == "text" and n is not exclude_node
+        )
+    )
+
+
 def apply_edits(tree, edits, human_text_ledger, human_asset_ledger, root=None, source_dir=None):
     """Apply browser patches. Text & image swaps update ledgers; geometry never locks."""
     text_edits = human_text_ledger.setdefault("edits", {})
     text_deleted = human_text_ledger.setdefault("deleted", {})
+    authorized_rewrites = human_text_ledger.get("authorized_rewrites")
 
     for edit in edits:
         identity = edit.get("element_id")
@@ -603,25 +710,34 @@ def apply_edits(tree, edits, human_text_ledger, human_asset_ledger, root=None, s
         kind = edit.get("kind")
 
         if kind == "text_lines" or (kind == "text" and edit.get("lines") is not None):
-            _apply_text_lines(node, edit.get("lines"), text_edits)
-            text_edits[identity] = {"text": join_text_element(node), "updated_at": now()}
+            before_text = join_text_element(node) if node.tag.split("}")[-1] == "text" else ""
+            before_compact = norm_compact(before_text)
+            orig_elsewhere = bool(before_compact and before_compact in _other_svg_text_compact(tree, node))
+            _apply_text_lines(node, edit.get("lines"), text_edits, custom_props=extract_custom_props(tree))
+            _record_human_text_edit(node, identity, text_edits, authorized_rewrites, before_text, orig_elsewhere)
         elif kind == "text":
             value = edit.get("value")
             tag = node.tag.split("}")[-1]
             if not isinstance(value, str) or tag not in ("text", "tspan"):
                 raise StoreError("invalid_edit", "Text edits require a text element and string")
+            owner = _ancestor_text_node(tree, node) or node
+            owner_id = owner.get(ID_ATTR)
+            before_text = join_text_element(owner)
+            before_compact = norm_compact(before_text)
+            orig_elsewhere = bool(before_compact and before_compact in _other_svg_text_compact(tree, owner))
             for descendant in list(node.iter())[1:]:
                 text_edits.pop(descendant.get(ID_ATTR), None)
             for child in list(node):
                 node.remove(child)
             node.text = value
-            owner = _ancestor_text_node(tree, node) or node
-            owner_id = owner.get(ID_ATTR)
-            text_edits[owner_id] = {"text": join_text_element(owner), "updated_at": now()}
+            _record_human_text_edit(owner, owner_id, text_edits, authorized_rewrites, before_text, orig_elsewhere)
         elif kind == "text_nodes":
             node_edits = edit.get("nodes")
             if node.tag.split("}")[-1] != "text" or not isinstance(node_edits, list) or not node_edits:
                 raise StoreError("invalid_edit", "Text-node edits require a text element and nodes")
+            before_text = join_text_element(node)
+            before_compact = norm_compact(before_text)
+            orig_elsewhere = bool(before_compact and before_compact in _other_svg_text_compact(tree, node))
             descendants = {
                 child.get(ID_ATTR): child
                 for child in node.iter()
@@ -640,7 +756,7 @@ def apply_edits(tree, edits, human_text_ledger, human_asset_ledger, root=None, s
                 ):
                     raise StoreError("invalid_edit", "Text-node edits must stay inside the target text")
                 setattr(target, slot, value)
-            text_edits[identity] = {"text": join_text_element(node), "updated_at": now()}
+            _record_human_text_edit(node, identity, text_edits, authorized_rewrites, before_text, orig_elsewhere)
         elif kind == "attributes":
             attributes = edit.get("attributes", {})
             allowed = {
@@ -654,6 +770,7 @@ def apply_edits(tree, edits, human_text_ledger, human_asset_ledger, root=None, s
                     node.attrib.pop(attribute, None)
                 else:
                     node.set(attribute, str(value))
+            _strip_conflicting_inline_style(node, attributes)
             # Geometry & style attributes are intentionally NOT written to any coordinate lock.
         elif kind == "image":
             _apply_image_edit(node, edit, human_asset_ledger, root, source_dir)
@@ -674,16 +791,31 @@ def apply_edits(tree, edits, human_text_ledger, human_asset_ledger, root=None, s
                 if n.tag.split("}")[-1] == "text"
             ))
             for did in deleted_ids:
-                text_edits.pop(did, None)
+                prev_edit = text_edits.pop(did, None)
+                prev_rw = authorized_rewrites.pop(did, None) if isinstance(authorized_rewrites, dict) else None
                 human_asset_ledger.pop(did, None)
                 dtext = deleted_texts.get(did, "")
                 dcompact = norm_compact(dtext)
-                text_deleted[did] = {
+                prev_orig = []
+                if isinstance(prev_edit, dict):
+                    if prev_edit.get("original_text") and not prev_edit.get("original_existed_elsewhere"):
+                        prev_orig.append(prev_edit["original_text"])
+                    for raw in prev_edit.get("original_texts") or ():
+                        if raw and raw not in prev_orig:
+                            prev_orig.append(raw)
+                if isinstance(prev_rw, dict):
+                    for raw in prev_rw.get("original_texts") or ():
+                        if raw and raw not in prev_orig:
+                            prev_orig.append(raw)
+                del_entry = {
                     "deleted": True,
                     "text": dtext,
                     "existed_elsewhere": bool(dcompact and dcompact in remaining_text),
                     "deleted_at": now(),
                 }
+                if prev_orig:
+                    del_entry["original_texts"] = prev_orig
+                text_deleted[did] = del_entry
         else:
             raise StoreError("invalid_edit", "Unknown edit kind")
 
@@ -695,55 +827,21 @@ def apply_edits(tree, edits, human_text_ledger, human_asset_ledger, root=None, s
     return tree
 
 
-def _text_lines(node):
-    tspans = [child for child in list(node) if child.tag.split("}")[-1] == "tspan"]
-    if tspans:
-        return ["".join(span.itertext()) for span in tspans]
-    return ["".join(node.itertext())]
-
-
-def _replace_line_first(text, old, new, old_joined=None, new_joined=None):
-    """Replace exact line blocks or full lines before falling back to substring replacement."""
+def _replace_line_first(text, old, new):
+    """Replace exact full lines before falling back to substring replacement."""
     source = str(text or "")
     lines = source.splitlines()
-
-    if old_joined and "\n" in old_joined:
-        target_lines = [" ".join(line.split()) for line in old_joined.splitlines()]
-        span = len(target_lines)
-        for idx in range(0, len(lines) - span + 1):
-            window = [" ".join(line.split()) for line in lines[idx : idx + span]]
-            if window == target_lines:
-                rep_block = new_joined if (new_joined is not None and "\n" in new_joined) else new
-                updated = lines[:idx] + str(rep_block).splitlines() + lines[idx + span :]
-                return "\n".join(updated), True
 
     old_norm = " ".join(str(old or "").split())
     if old_norm:
         for idx, line in enumerate(lines):
             if " ".join(line.split()) == old_norm:
-                rep_val = new_joined if (new_joined and "\n" in new_joined) else new
-                updated = lines[:idx] + str(rep_val).splitlines() + lines[idx + 1 :]
+                updated = lines[:idx] + str(new).splitlines() + lines[idx + 1 :]
                 return "\n".join(updated), True
 
     if old and old in source:
         return source.replace(old, new, 1), True
-    if old_joined and old_joined in source:
-        return source.replace(old_joined, new_joined if new_joined is not None else new, 1), True
     return source, False
-
-
-def _delete_line_first(text, target):
-    """Remove the first exact matching line before falling back to substring deletion."""
-    source = str(text or "")
-    target_norm = " ".join(str(target or "").split())
-    if target_norm:
-        lines = source.splitlines()
-        for idx, line in enumerate(lines):
-            if " ".join(line.split()) == target_norm:
-                return "\n".join(lines[:idx] + lines[idx + 1 :]).strip()
-    if target and target in source:
-        return source.replace(target, "", 1).strip()
-    return source
 
 
 def _read_page_baseline_text(root, head, key):
@@ -787,61 +885,6 @@ def _sync_page_content_ledger(root, head, keys, *, sync_copy=False, sync_assets=
             touched = True
     if touched:
         atomic(content_path, encoded(content_doc))
-
-
-def sync_human_copy(root, head, key, before, tree):
-    """Keep page_content.json aligned when human edits or deletes text in the browser."""
-    if not before.get("svg"):
-        return
-    old_nodes = {
-        node.get(ID_ATTR): node
-        for node in ET.fromstring(before["svg"]).iter()
-        if node.tag.split("}")[-1] == "text"
-    }
-    new_nodes = {
-        node.get(ID_ATTR): node
-        for node in tree.iter()
-        if node.tag.split("}")[-1] == "text"
-    }
-    changed = []
-    for identity, new_node in new_nodes.items():
-        old_node = old_nodes.get(identity)
-        if old_node is None:
-            continue
-        old_text = join_text_element(old_node)
-        new_text = join_text_element(new_node)
-        if old_text != new_text and new_text.strip():
-            changed.append((old_text, new_text, "\n".join(_text_lines(old_node)), "\n".join(_text_lines(new_node))))
-    remaining_text = norm_compact("".join(join_text_element(n) for n in new_nodes.values()))
-    deleted_items = [
-        (join_text_element(old_node), "\n".join(_text_lines(old_node)))
-        for identity, old_node in old_nodes.items()
-        if identity not in new_nodes
-        and join_text_element(old_node).strip()
-        and norm_compact(join_text_element(old_node)) not in remaining_text
-    ]
-    if not changed and not deleted_items:
-        return
-    page = head["pages"][key]
-    title, content = _read_page_baseline_text(root, head, key)
-    for old, new, old_joined, new_joined in changed:
-        title, title_matched = _replace_line_first(title, old, new, old_joined, new_joined)
-        content, content_matched = _replace_line_first(content, old, new, old_joined, new_joined)
-        if not title_matched and not content_matched and new and new not in content and new_joined not in content:
-            addition = new_joined if "\n" in new_joined else new
-            content = (content.rstrip() + "\n" + addition).strip()
-    for dtext, djoined in deleted_items:
-        if "\n" in djoined:
-            updated, removed = _replace_line_first(content, dtext, "", djoined, "")
-            if removed:
-                content = "\n".join(line for line in updated.splitlines() if line != "" or content == updated).strip()
-                continue
-        content = _delete_line_first(content, dtext)
-    page["title"] = title
-    page.setdefault("input", {})
-    page["input"]["title"] = title
-    page["input"]["content"] = content
-    _sync_page_content_ledger(root, head, [key], sync_copy=True)
 
 
 def revision_changes(before, after, after_svg):
@@ -916,6 +959,8 @@ def _snapshot_elements_for_diff(root, revision):
     svg_text = svg_path.read_text(encoding="utf-8") if svg_path.is_file() else ""
     texts = {}
     transforms = {}
+    styles = {}
+    image_geometries = {}
     if svg_text:
         tree = ET.fromstring(svg_text)
         for node in tree.iter():
@@ -924,8 +969,21 @@ def _snapshot_elements_for_diff(root, revision):
             if not eid:
                 continue
             transforms[eid] = (tag, node.get("transform") or "")
+            inline_decls = css_declarations(node.get("style"))
+            styles[eid] = (
+                tag,
+                {
+                    prop: (inline_decls[prop] if prop in inline_decls else (node.get(prop) or "").strip())
+                    for prop in STYLE_DIFF_ATTRS
+                },
+            )
             if tag == "text":
                 texts[eid] = join_text_element(node)
+            elif tag == "image":
+                image_geometries[eid] = {
+                    attr: (node.get(attr) or "").strip()
+                    for attr in IMAGE_GEOMETRY_DIFF_ATTRS
+                }
     images = {}
     for eid, entry in (record.get("human_asset_ledger") or {}).items():
         if isinstance(entry, dict) and entry.get("sha256"):
@@ -933,7 +991,25 @@ def _snapshot_elements_for_diff(root, revision):
     for asset in record.get("assets") or []:
         if isinstance(asset, dict) and asset.get("element_id") and asset.get("sha256"):
             images[asset["element_id"]] = asset["sha256"]
-    return {"texts": texts, "transforms": transforms, "images": images}
+    return {
+        "texts": texts,
+        "transforms": transforms,
+        "images": images,
+        "styles": styles,
+        "image_geometries": image_geometries,
+    }
+
+
+def _diff_attr_dict(before_attrs, after_attrs, keys):
+    before_diff = {}
+    after_diff = {}
+    for attr in keys:
+        before_val = before_attrs.get(attr, "")
+        after_val = after_attrs.get(attr, "")
+        if before_val != after_val:
+            before_diff[attr] = before_val
+            after_diff[attr] = after_val
+    return before_diff, after_diff
 
 
 def _empty_human_changes(base_revision=None, target_revision=None):
@@ -945,11 +1021,13 @@ def _empty_human_changes(base_revision=None, target_revision=None):
         "deleted_text": [],
         "transform_changes": [],
         "asset_swaps": [],
+        "style_changes": [],
+        "image_geometry_changes": [],
     }
 
 
 def summarize_human_changes(root, target_revision):
-    """Compute net text, transform, and asset changes between latest model revision and target_revision."""
+    """Compute net text, transform, asset, style, and image-geometry changes since latest model revision."""
     base_revision = _find_model_anchor_revision(root, target_revision)
     if not target_revision or not base_revision or base_revision == target_revision:
         return _empty_human_changes(base_revision, target_revision)
@@ -997,7 +1075,43 @@ def summarize_human_changes(root, target_revision):
                 }
             )
 
-    has_changes = bool(text_edits or deleted_text or transform_changes or asset_swaps)
+    style_changes = []
+    for eid, (tag, after_style) in after["styles"].items():
+        if eid not in before["styles"]:
+            continue
+        before_diff, after_diff = _diff_attr_dict(before["styles"][eid][1], after_style, STYLE_DIFF_ATTRS)
+        if before_diff:
+            style_changes.append(
+                {
+                    "element_id": eid,
+                    "tag": tag,
+                    "before": before_diff,
+                    "after": after_diff,
+                }
+            )
+
+    image_geometry_changes = []
+    for eid, after_geom in after["image_geometries"].items():
+        if eid not in before["image_geometries"]:
+            continue
+        before_diff, after_diff = _diff_attr_dict(before["image_geometries"][eid], after_geom, IMAGE_GEOMETRY_DIFF_ATTRS)
+        if before_diff:
+            image_geometry_changes.append(
+                {
+                    "element_id": eid,
+                    "before": before_diff,
+                    "after": after_diff,
+                }
+            )
+
+    has_changes = bool(
+        text_edits
+        or deleted_text
+        or transform_changes
+        or asset_swaps
+        or style_changes
+        or image_geometry_changes
+    )
     return {
         "base_revision": base_revision,
         "target_revision": target_revision,
@@ -1006,6 +1120,8 @@ def summarize_human_changes(root, target_revision):
         "deleted_text": deleted_text,
         "transform_changes": transform_changes,
         "asset_swaps": asset_swaps,
+        "style_changes": style_changes,
+        "image_geometry_changes": image_geometry_changes,
     }
 
 
@@ -1019,8 +1135,10 @@ def _enrich_task_human_changes(root, head, task):
             target_rev = entry.get("revision") or ((head.get("pages") or {}).get(page_key) or {}).get("revision")
             try:
                 entry["human_changes"] = summarize_human_changes(root, target_rev)
+            except FileNotFoundError:
+                entry["human_changes"] = _empty_human_changes(target_revision=target_rev)
             except StoreError as exc:
-                if exc.code != "missing_revision":
+                if exc.code not in ("damaged_revision", "invalid_revision", "missing_revision"):
                     raise
                 entry["human_changes"] = _empty_human_changes(target_revision=target_rev)
     return out
@@ -1043,53 +1161,148 @@ def _validate_layout_id(layout_id, code="invalid_layout"):
         raise StoreError(code, "layout_id must be a template layout key")
 
 
-def _authorized_elements(head, key, current_revision, task_id):
-    if not task_id:
+def _element_fingerprints(root, revision, target_ids):
+    """Extract canonical fingerprints for specific elements in a revision for stale_task conflict checks."""
+    rec = revision_record(root, revision)
+    svg_text = (revision_dir(root, revision) / "page.svg").read_text(encoding="utf-8")
+    tree = ET.fromstring(svg_text)
+    images = {a["element_id"]: a.get("sha256") for a in (rec.get("assets") or []) if a.get("element_id")}
+    targets = set(target_ids)
+    fps = {}
+    for node in tree.iter():
+        eid = node.get(ID_ATTR) or node.get("id")
+        if eid not in targets or eid in fps:
+            continue
+        tag = node.tag.split("}")[-1]
+        attrs = dict(node.attrib)
+        if tag == "image":
+            attrs.pop("href", None)
+            attrs.pop(XLINK, None)
+            attrs["image_content_sha256"] = images.get(eid)
+        text_val = join_text_element(node) if tag == "text" else (node.text or "")
+        fps[eid] = (tag, tuple(sorted(attrs.items())), text_val)
+    return fps
+
+
+def _conflicting_rewrite_elements(root, task_rev, current_revision, rewrite_elements):
+    """Return authorized rewrite_elements concurrently altered/deleted by human edits since task_rev."""
+    if not task_rev or task_rev == current_revision or not rewrite_elements:
         return []
-    task = head["tasks"].get(task_id, {})
-    page_task = task.get("pages", {}).get(key, {})
-    if task.get("status") != "pending" or page_task.get("revision") != current_revision:
-        raise StoreError("stale_task", "Rewrite task is not bound to this current revision")
-    return page_task.get("rewrite_elements", [])
+    chain = []
+    cursor = current_revision
+    seen = set()
+    found_task_rev = False
+    while cursor and cursor not in seen:
+        seen.add(cursor)
+        if cursor == task_rev:
+            found_task_rev = True
+            chain.append((cursor, None))
+            break
+        rec = revision_record(root, cursor)
+        chain.append((cursor, rec.get("author")))
+        cursor = rec.get("parent")
+    if not found_task_rev:
+        return list(rewrite_elements)
+
+    chain.reverse()  # [(task_rev, None), (rev_a, author_a), ..., (current_revision, author_curr)]
+    conflicting = set()
+    idx = 1
+    while idx < len(chain):
+        if chain[idx][1] != "human":
+            idx += 1
+            continue
+        before_rev = chain[idx - 1][0]
+        end = idx
+        while end + 1 < len(chain) and chain[end + 1][1] == "human":
+            end += 1
+        after_rev = chain[end][0]
+        before_fp = _element_fingerprints(root, before_rev, rewrite_elements)
+        after_fp = _element_fingerprints(root, after_rev, rewrite_elements)
+        for eid in rewrite_elements:
+            if before_fp.get(eid) != after_fp.get(eid):
+                conflicting.add(eid)
+        idx = end + 1
+    return sorted(conflicting)
 
 
-def _apply_task_authorizations(text_ledger, asset_ledger, authorized):
+def _authorized_elements(root, head, key, current_revision, task_id):
+    """Validate task binding and return (authorized rewrite_elements, explicit freeze_text bool)."""
+    if not task_id:
+        return [], False
+    task = (head.get("tasks") or {}).get(task_id)
+    if not isinstance(task, dict) or task.get("status") != "pending":
+        raise StoreError("stale_task", "Feedback task is not pending", task_id=task_id)
+    if key in (task.get("removed_pages") or {}) or key not in head.get("pages", {}):
+        raise StoreError("stale_task", "Task page was deleted", task_id=task_id, page_key=key)
+    page_task = (task.get("pages") or {}).get(key)
+    if page_task is None:
+        if task.get("scope") == "deck":
+            page_task = {}
+        else:
+            raise StoreError("stale_task", "Feedback task does not target this page", task_id=task_id, page_key=key)
+
+    freeze_text = (task.get("freeze_text") is True) or (page_task.get("freeze_text") is True)
+    rewrite_elements = list(page_task.get("rewrite_elements") or [])
+    task_rev = page_task.get("revision")
+    if task_rev and task_rev != current_revision and rewrite_elements:
+        conflicting = _conflicting_rewrite_elements(root, task_rev, current_revision, rewrite_elements)
+        if conflicting:
+            raise StoreError(
+                "stale_task",
+                f"Authorized rewrite elements changed concurrently: {', '.join(conflicting)}",
+                task_id=task_id,
+                page_key=key,
+                conflicting_elements=conflicting,
+            )
+    return rewrite_elements, freeze_text
+
+
+def _apply_task_authorizations(text_ledger, asset_ledger, authorized, *, prev_tree=None, new_tree=None, task_id=None):
+    prev_lookup = elements(prev_tree) if prev_tree is not None else {}
+    new_lookup = elements(new_tree) if new_tree is not None else {}
+    edits_map = text_ledger.setdefault("edits", {})
+    deleted_map = text_ledger.setdefault("deleted", {})
+    rewrites_map = text_ledger.setdefault("authorized_rewrites", {})
     for eid in authorized:
-        (text_ledger.get("edits") or {}).pop(eid, None)
-        (text_ledger.get("deleted") or {}).pop(eid, None)
+        prev_edit = edits_map.pop(eid, None)
+        prev_del = deleted_map.pop(eid, None)
+        prev_rw = rewrites_map.pop(eid, None)
         asset_ledger.pop(eid, None)
 
+        orig_texts = []
+        if isinstance(prev_edit, dict):
+            if prev_edit.get("original_text") and not prev_edit.get("original_existed_elsewhere"):
+                orig_texts.append(prev_edit["original_text"])
+            for raw in prev_edit.get("original_texts") or ():
+                if raw and raw not in orig_texts:
+                    orig_texts.append(raw)
+        if isinstance(prev_del, dict):
+            if prev_del.get("text") and not prev_del.get("existed_elsewhere"):
+                if prev_del["text"] not in orig_texts:
+                    orig_texts.append(prev_del["text"])
+            for raw in prev_del.get("original_texts") or ():
+                if raw and raw not in orig_texts:
+                    orig_texts.append(raw)
+        if isinstance(prev_rw, dict):
+            for raw in prev_rw.get("original_texts") or ():
+                if raw and raw not in orig_texts:
+                    orig_texts.append(raw)
 
-def _is_layout_only_freeze(head, key, task_id=None):
-    """Freeze previous SVG text when active pending task(s) only request layout/theme changes."""
-    tasks_map = head.get("tasks") or {}
-    if task_id:
-        task = tasks_map.get(task_id)
-        targets = [task] if isinstance(task, dict) and task.get("status") == "pending" else []
-    else:
-        targets = [
-            t
-            for t in tasks_map.values()
-            if isinstance(t, dict)
-            and t.get("status") == "pending"
-            and (key in (t.get("pages") or {}) or (t.get("scope") == "deck" and bool(t.get("template_id"))))
-        ]
-    if not targets:
-        return False
+        prev_node = prev_lookup.get(eid)
+        if prev_node is not None and prev_node.tag.split("}")[-1] == "text":
+            prev_txt = join_text_element(prev_node)
+            if prev_txt and prev_txt not in orig_texts:
+                orig_texts.append(prev_txt)
 
-    has_layout_or_theme = False
-    for t in targets:
-        pt = (t.get("pages") or {}).get(key) or {}
-        if (
-            str(t.get("overall_feedback") or "").strip()
-            or str(pt.get("feedback") or "").strip()
-            or (pt.get("annotations") or [])
-            or (pt.get("rewrite_elements") or [])
-        ):
-            return False
-        if pt.get("layout_id") or t.get("template_id"):
-            has_layout_or_theme = True
-    return has_layout_or_theme
+        new_node = new_lookup.get(eid)
+        new_txt = join_text_element(new_node) if (new_node is not None and new_node.tag.split("}")[-1] == "text") else ""
+        if orig_texts or new_txt:
+            rewrites_map[eid] = {
+                "text": new_txt,
+                "original_texts": orig_texts,
+                "task_id": task_id,
+                "updated_at": now(),
+            }
 
 
 def save_human_edits(root, head, command, browser):
@@ -1145,7 +1358,6 @@ def save_human_edits(root, head, command, browser):
     head["pages"][key]["revision"] = record["revision"]
     head["pages"][key].setdefault("baseline_revision", record["revision"])
     changes = revision_changes(current, record, (revision_dir(root, record["revision"]) / "page.svg").read_text(encoding="utf-8"))
-    sync_human_copy(root, head, key, current, tree)
     return {
         "ok": True,
         "page_key": key,
@@ -1158,7 +1370,7 @@ def save_human_edits(root, head, command, browser):
 
 def _verify_working_svg_guards(root, head, key, current, working_path, working_bytes, task_id=None):
     """Run Text Guard and Asset Guard on working SVG bytes without mutating store state."""
-    authorized = _authorized_elements(head, key, current["revision"], task_id)
+    authorized, freeze_prev = _authorized_elements(root, head, key, current["revision"], task_id)
     tree = parse_svg(working_bytes.decode("utf-8"))
 
     with tempfile.TemporaryDirectory(prefix=".pb-freeze-") as tmp:
@@ -1169,8 +1381,7 @@ def _verify_working_svg_guards(root, head, key, current, working_path, working_b
     page_input = (head["pages"].get(key) or {}).get("input") or {}
 
     prev_tree = ET.fromstring(current["svg"]) if current.get("svg") else None
-    freeze_prev = _is_layout_only_freeze(head, key, task_id)
-    text_violations = verify_text_guard(
+    text_eval = evaluate_text_guard(
         tree,
         text_ledger,
         page_input,
@@ -1178,12 +1389,12 @@ def _verify_working_svg_guards(root, head, key, current, working_path, working_b
         prev_tree=prev_tree,
         freeze_prev_text=freeze_prev,
     )
-    if text_violations:
+    if text_eval["violations"]:
         raise StoreError(
             "text_guard_violation",
             "Working SVG violates Text Guard (human text edits, explicit deletions, or confirmed baseline copy)",
             page_key=key,
-            violations=text_violations,
+            violations=text_eval["violations"],
             human_text_ledger=text_ledger,
         )
 
@@ -1196,7 +1407,7 @@ def _verify_working_svg_guards(root, head, key, current, working_path, working_b
             violations=asset_violations,
             human_asset_ledger=asset_ledger,
         )
-    return authorized, tree, text_ledger, asset_ledger
+    return authorized, tree, prev_tree, text_ledger, asset_ledger, text_eval["added_text"]
 
 
 def lint_working_guard(root, head, key, task_id=None):
@@ -1237,7 +1448,7 @@ def _commit_single_working(root, head, key, command, operation_id):
     if layout_id is not None:
         _validate_layout_id(layout_id, code="invalid_layout")
 
-    authorized, tree, text_ledger, asset_ledger = _verify_working_svg_guards(
+    authorized, tree, prev_tree, text_ledger, asset_ledger, added_text = _verify_working_svg_guards(
         root,
         head,
         key,
@@ -1247,7 +1458,14 @@ def _commit_single_working(root, head, key, command, operation_id):
         task_id=command.get("task_id"),
     )
 
-    _apply_task_authorizations(text_ledger, asset_ledger, authorized)
+    _apply_task_authorizations(
+        text_ledger,
+        asset_ledger,
+        authorized,
+        prev_tree=prev_tree,
+        new_tree=tree,
+        task_id=command.get("task_id"),
+    )
     notes = command.get("notes", current["notes"])
     if not isinstance(notes, str):
         raise StoreError("invalid_notes", "Speaker notes must be a string")
@@ -1268,8 +1486,6 @@ def _commit_single_working(root, head, key, command, operation_id):
     page_meta.setdefault("baseline_revision", record["revision"])
     if layout_id is not None:
         page_meta["layout_id"] = layout_id
-    if authorized:
-        sync_human_copy(root, head, key, current, tree)
     changes = revision_changes(current, record, (revision_dir(root, record["revision"]) / "page.svg").read_text(encoding="utf-8"))
     return {
         "ok": True,
@@ -1278,6 +1494,7 @@ def _commit_single_working(root, head, key, command, operation_id):
         "committed": True,
         "no_change": False,
         "changes": changes,
+        "added_text": added_text,
     }
 
 
@@ -1310,13 +1527,12 @@ def commit_working(root, head, command, operation_id):
 def feedback(head, command):
     pages = command.get("pages", {})
     scope = command.get("scope")
-    template_id = command.get("template_id")
-    if template_id is not None:
-        if not isinstance(template_id, str) or (template_id and not LAYOUT_KEY.fullmatch(template_id)):
-            raise StoreError("invalid_feedback", "template_id must be a template library key")
-        if template_id and scope != "deck":
-            raise StoreError("invalid_feedback", "A whole-template request needs deck scope")
-    if scope not in ("page", "deck") or (scope == "page" and len(pages) != 1) or (not pages and not template_id):
+    freeze_text = command.get("freeze_text", False)
+    if not isinstance(freeze_text, bool):
+        raise StoreError("invalid_feedback", "freeze_text must be a boolean")
+    if command.get("template_id") is not None:
+        raise StoreError("invalid_feedback", "Themes switch via op='apply_theme'; feedback does not accept template_id")
+    if not isinstance(pages, dict) or scope not in ("page", "deck") or (scope == "page" and len(pages) != 1) or not pages:
         raise StoreError("invalid_feedback", "Feedback needs page or deck scope and targets")
     for key, item in pages.items():
         if key not in head["pages"] or item.get("revision") != head["pages"][key]["revision"]:
@@ -1328,14 +1544,16 @@ def feedback(head, command):
             )
         if not isinstance(item.get("rewrite_elements", []), list):
             raise StoreError("invalid_feedback", "Rewrite scope must be an element list")
+        if "freeze_text" in item and not isinstance(item.get("freeze_text"), bool):
+            raise StoreError("invalid_feedback", "Page freeze_text must be a boolean")
         _validate_layout_id(item.get("layout_id"), code="invalid_feedback")
     identity = "task_" + uuid.uuid4().hex
     head["tasks"][identity] = {
         "task_id": identity,
         "scope": scope,
         "pages": copy.deepcopy(pages),
-        "template_id": template_id or "",
         "overall_feedback": str(command.get("overall_feedback") or ""),
+        "freeze_text": freeze_text,
         "status": "pending",
         "created_at": now(),
     }
@@ -1352,9 +1570,6 @@ def _semantic_page_content_delta(root, head, key, page, tree):
         else tree
     )
 
-    after_runs = [r for r in extract_svg_text_runs(tree) if not r["exempt"] and r["compact"]]
-    after_concat = "".join(r["compact"] for r in after_runs)
-
     delta = []
     baseline_copy = page_meta.get("baseline_copy")
     has_baseline_copy = isinstance(baseline_copy, dict)
@@ -1362,66 +1577,49 @@ def _semantic_page_content_delta(root, head, key, page, tree):
     base_content = str((baseline_copy or {}).get("content") or "") if has_baseline_copy else ""
 
     if has_baseline_copy and (base_title.strip() or base_content.strip()):
-        allowed_baseline = norm_compact("\n".join(manuscript_text(x) for x in (base_title, base_content)))
-        clauses = baseline_clauses(base_title, base_content)
-        if clauses:
-            for source_name, clause, clause_norm in clauses:
-                if clause_norm not in after_concat:
-                    delta.append(
-                        {
-                            "kind": "text",
-                            "change": "missing",
-                            "source": source_name,
-                            "before": clause,
-                            "after": None,
-                        }
-                    )
-        elif allowed_baseline and allowed_baseline not in after_concat:
+        analysis = analyze_baseline_copy(tree, base_title, base_content, apply_ledger=False)
+        for item in analysis["missing_text"]:
             delta.append(
                 {
                     "kind": "text",
                     "change": "missing",
-                    "source": "baseline",
-                    "before": (base_title or base_content).strip(),
+                    "source": item["source"],
+                    "before": item["text"],
                     "after": None,
                 }
             )
-        for run in after_runs:
-            if run["compact"] not in allowed_baseline:
-                delta.append(
-                    {
-                        "kind": "text",
-                        "change": "added",
-                        "element_id": run["element_id"],
-                        "before": None,
-                        "after": run["raw"],
-                    }
-                )
+        for item in analysis["added_text"]:
+            delta.append(
+                {
+                    "kind": "text",
+                    "change": "added",
+                    "element_id": item["element_id"],
+                    "before": None,
+                    "after": item["text"],
+                }
+            )
     else:
-        before_runs = [r for r in extract_svg_text_runs(baseline_tree) if not r["exempt"] and r["compact"]]
-        before_concat = "".join(r["compact"] for r in before_runs)
-        for run in before_runs:
-            if run["compact"] not in after_concat:
-                delta.append(
-                    {
-                        "kind": "text",
-                        "change": "missing",
-                        "element_id": run["element_id"],
-                        "before": run["raw"],
-                        "after": None,
-                    }
-                )
-        for run in after_runs:
-            if run["compact"] not in before_concat:
-                delta.append(
-                    {
-                        "kind": "text",
-                        "change": "added",
-                        "element_id": run["element_id"],
-                        "before": None,
-                        "after": run["raw"],
-                    }
-                )
+        diff = diff_svg_text_runs(baseline_tree, tree)
+        for item in diff["missing_text"]:
+            delta.append(
+                {
+                    "kind": "text",
+                    "change": "missing",
+                    "element_id": item["element_id"],
+                    "before": item["text"],
+                    "after": None,
+                }
+            )
+        for item in diff["added_text"]:
+            delta.append(
+                {
+                    "kind": "text",
+                    "change": "added",
+                    "element_id": item["element_id"],
+                    "before": None,
+                    "after": item["text"],
+                }
+            )
 
     base_notes = page_meta["baseline_notes"] if "baseline_notes" in page_meta else baseline_record.get("notes", "")
     if base_notes != page["notes"]:
@@ -1579,6 +1777,14 @@ def update_page_copy(root, head, command, operation_id):
         raise StoreError("invalid_command", "update-copy requires --title, --content, --replace, or --clear-human-edit")
 
     title, content = _read_page_baseline_text(root, head, key)
+    cleared_orig_lookup = {}
+    if clear_ids:
+        current_for_lookup = page_value(root, head, key)
+        ledger_edits = (current_for_lookup.get("human_text_ledger") or {}).get("edits") or {}
+        for eid in clear_ids:
+            entry = ledger_edits.get(eid)
+            if isinstance(entry, dict) and entry.get("text") and entry.get("original_text"):
+                cleared_orig_lookup[entry["text"]] = entry["original_text"]
     if new_title is not None:
         title = str(new_title)
     if new_content is not None:
@@ -1593,9 +1799,15 @@ def update_page_copy(root, head, command, operation_id):
             raise StoreError("invalid_command", "Each replacement must provide old and new strings")
         if not old_val:
             raise StoreError("invalid_command", "Replacement source string cannot be empty")
+        title_matched = False
         if new_title is None:
-            title, _ = _replace_line_first(title, old_val, new_val)
-        content, _ = _replace_line_first(content, old_val, new_val)
+            title, title_matched = _replace_line_first(title, old_val, new_val)
+        content, content_matched = _replace_line_first(content, old_val, new_val)
+        if not title_matched and not content_matched and old_val in cleared_orig_lookup:
+            orig_old = cleared_orig_lookup[old_val]
+            if new_title is None:
+                title, _ = _replace_line_first(title, orig_old, new_val)
+            content, _ = _replace_line_first(content, orig_old, new_val)
 
     page["title"] = title
     page.setdefault("input", {})
@@ -1616,6 +1828,8 @@ def update_page_copy(root, head, command, operation_id):
                 if (text_ledger.get("edits") or {}).pop(eid, None) is not None:
                     cleared.append(eid)
                 if (text_ledger.get("deleted") or {}).pop(eid, None) is not None and eid not in cleared:
+                    cleared.append(eid)
+                if (text_ledger.get("authorized_rewrites") or {}).pop(eid, None) is not None and eid not in cleared:
                     cleared.append(eid)
             if cleared:
                 record = create_revision(
@@ -1872,14 +2086,19 @@ def _page_input(command):
     assets = value.get("source_assets", [])
     if not isinstance(assets, list) or any(not isinstance(item, str) for item in assets):
         raise StoreError("invalid_page", "source_assets must be an array of asset IDs")
-    if value.get("mode", "读") not in ("讲", "读"):
+    raw_mode = value.get("mode")
+    if raw_mode in (None, ""):
+        page_mode = None
+    elif raw_mode in ("讲", "读"):
+        page_mode = raw_mode
+    else:
         raise StoreError("invalid_page", "mode must be 讲 or 读")
     return key, {
         "page_key": key,
         "title": str(value.get("title") or key),
         "content": str(value.get("content") or ""),
         "notes": str(value.get("notes") or ""),
-        "mode": value.get("mode") or "读",
+        "mode": page_mode,
         "source_assets": list(value.get("source_assets") or []),
         "copy_confirmed": value.get("copy_confirmed") is True,
     }
@@ -1932,10 +2151,12 @@ def add_page(root, head, command, operation_id):
     layout_id = command.get("layout_id")
     _validate_layout_id(layout_id, code="invalid_layout")
     tree = parse_svg(svg_path.read_text(encoding="utf-8"))
+    added_text = []
     if page_input["copy_confirmed"]:
-        violations = verify_text_guard(tree, {"edits": {}, "deleted": {}}, page_input)
-        if violations:
-            raise StoreError("text_guard_violation", "New page SVG violates confirmed baseline copy", violations=violations)
+        text_eval = evaluate_text_guard(tree, {"edits": {}, "deleted": {}}, page_input)
+        if text_eval["violations"]:
+            raise StoreError("text_guard_violation", "New page SVG violates confirmed baseline copy", violations=text_eval["violations"])
+        added_text = text_eval["added_text"]
     record = create_revision(
         root,
         key,
@@ -1968,9 +2189,8 @@ def add_page(root, head, command, operation_id):
     else:
         order.insert(order.index(before), key)
     head["order"] = order
-    head["collection_managed"] = True
     _refresh_head_copy_confirmed(head)
-    return {"ok": True, "page_key": key, "revision": record["revision"], "order": order, "added": True}
+    return {"ok": True, "page_key": key, "revision": record["revision"], "order": order, "added": True, "added_text": added_text}
 
 
 def delete_page(root, head, command):
@@ -1987,7 +2207,6 @@ def delete_page(root, head, command):
     head.setdefault("deleted_pages", {})[key] = {**copy.deepcopy(current), "deleted_at": now()}
     head["order"].remove(key)
     head["pages"].pop(key)
-    head["collection_managed"] = True
     _refresh_head_copy_confirmed(head)
     for task in head["tasks"].values():
         if task.get("status") == "pending" and key in task.get("pages", {}):
@@ -2057,17 +2276,28 @@ def commit(root, command, browser=False):
         if not isinstance(identity, str) or not KEY.fullmatch(identity):
             raise StoreError("invalid_operation", "Writes need a stable operation_id")
         request_hash = digest(encoded(command))
-        previous = head["operations"].get(identity)
+        receipt_path = base / "receipts" / (identity + ".json")
+        previous = (head.get("operations") or {}).get(identity)
         if previous:
-            if previous["request_hash"] != request_hash:
+            if previous.get("request_hash") != request_hash:
                 raise StoreError("operation_reused", "Operation ID used with a different command")
-            return previous["receipt"]
+            if "receipt" in previous:
+                return previous["receipt"]
+            stored = load(receipt_path)
+            if isinstance(stored, dict) and "receipt" in stored:
+                return stored["receipt"]
+        stored_receipt = load(receipt_path)
+        if isinstance(stored_receipt, dict) and "receipt" in stored_receipt:
+            if stored_receipt.get("request_hash") != request_hash:
+                raise StoreError("operation_reused", "Operation ID used with a different command")
+            return stored_receipt["receipt"]
         request_path = base / "commands" / (identity + ".json")
         pending = load(request_path)
         if pending and pending != command:
             raise StoreError("operation_reused", "Operation ID used with a different command")
 
         force_sync_keys = ()
+        sync_metadata = False
         try:
             atomic(request_path, encoded(command))
             if op in ("save", "apply_edits"):
@@ -2080,8 +2310,10 @@ def commit(root, command, browser=False):
             elif op == "add_page":
                 result = add_page(root, head, command, identity)
                 force_sync_keys = (result["page_key"],)
+                sync_metadata = True
             elif op == "delete_page":
                 result = delete_page(root, head, command)
+                sync_metadata = True
             elif op == "update_copy":
                 result = update_page_copy(root, head, command, identity)
             elif op == "add_asset":
@@ -2111,19 +2343,20 @@ def commit(root, command, browser=False):
                 if command.get("base_order") != head["order"]:
                     raise StoreError("conflict", "Page order changed")
                 head["order"] = order
+                sync_metadata = True
                 result = {"ok": True, "order": order}
             elif op == "apply_theme":
-                template_id = command.get("template_id")
-                if not isinstance(template_id, str) or not LAYOUT_KEY.fullmatch(template_id.strip()):
-                    raise StoreError("invalid_template_id", "apply_theme requires a valid template_id")
+                theme_id = command.get("theme_id") or command.get("template_id")
+                if not isinstance(theme_id, str) or not LAYOUT_KEY.fullmatch(theme_id.strip()):
+                    raise StoreError("invalid_theme_id", "apply_theme requires a valid theme_id")
                 if browser and command.get("library_dir") is not None:
-                    raise StoreError("invalid_command", "Browser cannot override template library_dir")
-                from template_ops import apply_template_locked
+                    raise StoreError("invalid_command", "Browser cannot override theme library_dir")
+                from template_ops import apply_theme_locked
 
-                result = apply_template_locked(
+                result = apply_theme_locked(
                     root,
                     head,
-                    template_id.strip(),
+                    theme_id.strip(),
                     library_dir=(None if browser else command.get("library_dir")),
                     operation_id=identity,
                 )
@@ -2137,9 +2370,10 @@ def commit(root, command, browser=False):
                 current = page_value(root, head, key)
                 tree = parse_svg(current["svg"])
                 from slot_ops import recompile_slide_slots
+                from template_ops import resolve_project_tokens_path
 
-                pack_tokens = Path(root) / "_internal" / "template_pack" / "tokens.css"
-                theme_arg = str(pack_tokens) if pack_tokens.is_file() else None
+                active_tokens = resolve_project_tokens_path(root)
+                theme_arg = str(active_tokens) if active_tokens else None
                 recompiled, _ = recompile_slide_slots(
                     root,
                     key,
@@ -2209,18 +2443,28 @@ def commit(root, command, browser=False):
                     raise StoreError("unknown_task", "Task not found")
                 if not command.get("note"):
                     raise StoreError("invalid_result", "Task result needs a note")
-                results = command.get("results", {})
-                if not isinstance(results, dict):
+                raw_results = command.get("results")
+                if raw_results is None:
+                    raw_results = {}
+                if not isinstance(raw_results, dict):
                     raise StoreError("invalid_result", "Results must be an object mapping page_key to revision")
+                results = dict(raw_results)
                 task_pages = set(task.get("pages") or {})
-                result_pages = set(results)
-                missing_pages = sorted(task_pages - result_pages)
+                missing_pages = []
+                for page_key in sorted(task_pages):
+                    if page_key not in results or not results[page_key]:
+                        head_rev = (head["pages"].get(page_key) or {}).get("revision")
+                        if head_rev:
+                            results[page_key] = head_rev
+                        else:
+                            missing_pages.append(page_key)
                 if missing_pages:
                     raise StoreError(
                         "invalid_result",
                         f"Results missing required task pages: {', '.join(missing_pages)}",
                         missing_pages=missing_pages,
                     )
+                result_pages = set(results)
                 unknown_pages = sorted(result_pages - set(head["pages"]))
                 if unknown_pages:
                     raise StoreError(
@@ -2230,7 +2474,8 @@ def commit(root, command, browser=False):
                     )
                 audit = head.get("theme_visual_audit")
                 audit_pending = isinstance(audit, dict) and audit.get("pending") is True
-                if task.get("scope") != "deck" and not audit_pending:
+                audit_done_requested = bool(command.get("audit_done"))
+                if task.get("scope") != "deck" and not (audit_pending and audit_done_requested):
                     extra_pages = sorted(result_pages - task_pages)
                     if extra_pages:
                         raise StoreError(
@@ -2241,12 +2486,25 @@ def commit(root, command, browser=False):
                 for key, rev in results.items():
                     if revision_record(root, rev)["page_key"] != key:
                         raise StoreError("invalid_result", "Result revision belongs to another page")
-                task.update(status="resolved", results=results, note=command["note"], resolved_at=now())
-                if audit_pending:
-                    audit["pending"] = False
-                    audit["resolved_by_task"] = task["task_id"]
-                    audit["resolved_at"] = task["resolved_at"]
-                result = {"ok": True, "task_id": task["task_id"], "status": "resolved"}
+                resolved_ts = now()
+                task.update(status="resolved", results=results, note=command["note"], resolved_at=resolved_ts)
+                audit_cleared = False
+                if audit_done_requested:
+                    from template_ops import audit_done_locked
+
+                    audit_cleared, _ = audit_done_locked(
+                        head,
+                        note=command["note"],
+                        task_id=task["task_id"],
+                        resolved_at=resolved_ts,
+                    )
+                result = {
+                    "ok": True,
+                    "task_id": task["task_id"],
+                    "status": "resolved",
+                    "results": results,
+                    "audit_cleared": audit_cleared,
+                }
             else:
                 raise StoreError("invalid_command", f"Unknown workbench operation: {op}")
         except StoreError as error:
@@ -2261,9 +2519,30 @@ def commit(root, command, browser=False):
             }
 
         result["operation_id"] = identity
-        head["operations"][identity] = {"request_hash": request_hash, "receipt": result}
-        head["updated_at"] = now()
+        recorded_at = now()
+        atomic(
+            receipt_path,
+            encoded({"request_hash": request_hash, "op": op, "recorded_at": recorded_at, "receipt": result}),
+        )
+        ops_map = head.setdefault("operations", {})
+        ops_map[identity] = {
+            "request_hash": request_hash,
+            "op": op,
+            "ok": bool(result.get("ok")),
+            "recorded_at": recorded_at,
+        }
+        if len(ops_map) > MAX_HEAD_OPERATIONS:
+            ordered_ids = sorted(
+                ops_map.keys(),
+                key=lambda oid: (str((ops_map.get(oid) or {}).get("recorded_at") or ""), oid),
+            )
+            for old_oid in ordered_ids[: len(ops_map) - MAX_HEAD_OPERATIONS]:
+                ops_map.pop(old_oid, None)
+        head.pop("collection_managed", None)
+        head["updated_at"] = recorded_at
         if result.get("ok"):
+            if sync_metadata:
+                _sync_project_metadata(root, head)
             _sync_working_views(root, head, force_keys=force_sync_keys)
         atomic(base / "head.json", encoded(head))
         return result

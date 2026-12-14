@@ -5,7 +5,6 @@ import fcntl
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 import uuid
@@ -24,11 +23,29 @@ from board_store import (  # noqa: E402
 )
 from check_svg import DEFAULT_MODE, validate_file  # noqa: E402
 from lib.canvas_frame import frame_from_manifest  # noqa: E402
-from lib.common import assert_written_artifact, sha256_bytes, sha256_file  # noqa: E402
+from lib.common import assert_written_artifact, atomic_copy, fingerprint_files, sha256_bytes, sha256_file  # noqa: E402
 from lib.svg_inline_view import inline_svg_document  # noqa: E402
 from lib.svg_to_ppt import convert_svgs_to_pptx  # noqa: E402
 
 OUTPUT_REL = "_internal/06_board_output"
+_PPTX_CONVERTER_FILES = (
+    "lib/svg_to_ppt.py",
+    "lib/css_color.py",
+    "lib/svg_geometry.py",
+    "lib/svg_style_inline.py",
+    "lib/svg_inline_view.py",
+    "lib/canvas_frame.py",
+    "lib/common.py",
+)
+
+
+def pptx_converter_fingerprint(scripts_dir=SCRIPTS_DIR):
+    """Hash PPTX converter and its shared libraries for export cache invalidation."""
+    return fingerprint_files(scripts_dir, _PPTX_CONVERTER_FILES)
+
+
+def _converter_tag(scripts_dir=SCRIPTS_DIR):
+    return "lib/svg_to_ppt.py:sha256:" + pptx_converter_fingerprint(scripts_dir)
 
 
 @contextmanager
@@ -44,14 +61,7 @@ def _export_lock(directory):
 
 
 def _copy_atomic_alias(source_path, dest_path, suffix):
-    fd, tmp_name = tempfile.mkstemp(prefix=".final_deck-", suffix=suffix, dir=dest_path.parent)
-    os.close(fd)
-    try:
-        shutil.copyfile(source_path, tmp_name)
-        os.replace(tmp_name, dest_path)
-    finally:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
+    atomic_copy(source_path, dest_path, prefix=".final_deck-", suffix=suffix)
 
 
 def load_snapshot(root, snapshot_path):
@@ -274,12 +284,14 @@ def export_deck(project_dir, *, snapshot_path=None, fmt="pptx"):
         record_path = job / "export.json"
         pptx_target = job / "final_deck.pptx"
         pdf_target = job / "final_deck.pdf"
+        current_converter = _converter_tag()
         rec = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {}
         has_pptx = has_pdf = False
         if rec:
             has_pptx, has_pdf = _validate_existing_export(job, rec, frozen)
 
-        need_pptx = want_pptx and not has_pptx
+        pptx_fresh = has_pptx and rec.get("converter") == current_converter
+        need_pptx = want_pptx and not pptx_fresh
         need_pdf = want_pdf and not has_pdf
         if rec and not need_pptx and not need_pdf:
             _publish_latest_export(root, rec)
@@ -329,7 +341,7 @@ def export_deck(project_dir, *, snapshot_path=None, fmt="pptx"):
                 "notes_sha256": sha256_file(notes_path),
                 "conversion_report": str(report_path),
                 "conversion_report_sha256": sha256_file(report_path),
-                "converter": "lib/svg_to_ppt.py:sha256:" + sha256_file(SCRIPTS_DIR / "lib" / "svg_to_ppt.py"),
+                "converter": current_converter,
             })
             has_pptx = True
 

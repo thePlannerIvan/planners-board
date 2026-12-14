@@ -114,7 +114,7 @@ class FrozenSnapshotExportTests(unittest.TestCase):
             working.write_text(
                 '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
                 '  <rect id="bg" data-workbench-id="bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
-                '  <text id="title" data-workbench-id="title" x="100" y="140" font-size="44" font-family="PingFang SC" fill="#111827">🎯 Invalid Emoji</text>\n'
+                '  <text id="title" data-workbench-id="title" x="100" y="140" font-size="44" font-family="sans-serif" fill="#111827">Generic Font Blocked</text>\n'
                 '</svg>\n',
                 encoding="utf-8",
             )
@@ -122,20 +122,51 @@ class FrozenSnapshotExportTests(unittest.TestCase):
             self.assertNotEqual(exp_res.returncode, 0)
             out = json.loads(exp_res.stdout)
             self.assertFalse(out["ok"])
+            self.assertEqual(out["code"], "validation_failed")
+            err_codes = {e["code"] for p in out["pages"] for e in p["errors"]}
+            self.assertIn("GENERIC_FONT_FAMILY", err_codes)
             self.assertFalse((proj / "final_deck.pptx").exists())
+
+            # Photo-overlaid white text emits a non-blocking warning and MUST NOT block export
+            from PIL import Image
+
+            photo = proj / "_internal" / "uploads" / "hero.png"
+            photo.parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (400, 200), (0x10, 0x12, 0x18)).save(photo, format="PNG")
+            working.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect id="bg" data-workbench-id="bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <image id="hero" data-workbench-id="hero" x="80" y="80" width="1200" height="600" preserveAspectRatio="xMidYMid slice" href="../_internal/uploads/hero.png"/>\n'
+                '  <text id="title" data-workbench-id="title" x="140" y="260" font-size="44" font-family="PingFang SC" fill="#FFFFFF">White Over Photo</text>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            ok_exp = _run_cli("export", str(proj), "--format", "pptx")
+            self.assertEqual(ok_exp.returncode, 0, ok_exp.stdout + ok_exp.stderr)
+            self.assertTrue(json.loads(ok_exp.stdout)["ok"])
+            self.assertTrue((proj / "final_deck.pptx").is_file())
 
     def test_pdf_export_valid_vector_bytes_page_count_and_zero_font_substitution(self):
         import fitz
 
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            md = root / "deck.md"
-            md.write_text(
-                "# Vector Deck\n\n## Slide One\n\nFirst page\n\n## Slide Two\n\nSecond page\n",
+            pages_json = root / "pages.json"
+            pages_json.write_text(
+                json.dumps(
+                    {
+                        "project": "Vector Deck",
+                        "pages": [
+                            {"title": "Slide One", "content": "First page"},
+                            {"title": "Slide Two", "content": "Second page"},
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
                 encoding="utf-8",
             )
             proj = root / "pdf-proj"
-            init_res = _run_cli("init", str(proj), "--source", str(md), "--width", "1200", "--height", "900")
+            init_res = _run_cli("init", str(proj), "--source", str(pages_json), "--width", "1200", "--height", "900")
             self.assertEqual(init_res.returncode, 0, init_res.stderr)
 
             (proj / "slides" / "p01.svg").write_text(
@@ -190,13 +221,22 @@ class FrozenSnapshotExportTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            md = root / "deck.md"
-            md.write_text(
-                "# Mixed Deck\n\n## Slide One\n\nBody one\n\n## Slide Two\n\nBody two\n",
+            pages_json = root / "pages.json"
+            pages_json.write_text(
+                json.dumps(
+                    {
+                        "project": "Mixed Deck",
+                        "pages": [
+                            {"title": "Slide One", "content": "Body one"},
+                            {"title": "Slide Two", "content": "Body two"},
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
                 encoding="utf-8",
             )
             proj = root / "both-proj"
-            init_res = _run_cli("init", str(proj), "--source", str(md))
+            init_res = _run_cli("init", str(proj), "--source", str(pages_json))
             self.assertEqual(init_res.returncode, 0, init_res.stderr)
 
             (proj / "slides" / "p01.svg").write_text(
@@ -286,7 +326,7 @@ class FrozenSnapshotExportTests(unittest.TestCase):
             init_res = _run_cli("init", str(proj), "--title", "Slot Export Deck")
             self.assertEqual(init_res.returncode, 0, init_res.stderr)
 
-            apply_res = _run_cli("template", "apply", str(proj), "--template-id", "soft-bento")
+            apply_res = _run_cli("theme", "apply", str(proj), "--theme-id", "soft-bento")
             self.assertEqual(apply_res.returncode, 0, apply_res.stdout + apply_res.stderr)
 
             diag_spec = root / "diag.json"
@@ -296,7 +336,7 @@ class FrozenSnapshotExportTests(unittest.TestCase):
                     "engine": "diagram",
                     "mode": "anchored",
                     "nodes": [
-                        {"id": "a", "role": "apex", "shape": "pill", "cx": 400, "cy": 380, "w": 280, "h": 96, "label": "Input"},
+                        {"id": "a", "role": "accent", "shape": "pill", "cx": 400, "cy": 380, "w": 280, "h": 96, "label": "Input"},
                         {"id": "b", "role": "hub", "shape": "pill", "cx": 400, "cy": 640, "w": 280, "h": 96, "label": "Engine"},
                     ],
                     "edges": [{"from": "a", "to": "b", "label": "Flow", "labelDx": 36, "labelAnchor": "start"}],
@@ -727,6 +767,378 @@ class FrozenSnapshotExportTests(unittest.TestCase):
 
             re_exp = _run_cli("export", str(proj), "--snapshot", rec1["snapshot_path"], "--format", "pdf")
             self.assertNotEqual(re_exp.returncode, 0, f"Expected damaged stub PDF to fail validation: {re_exp.stdout}")
+
+    def test_pptx_exports_standard_css_red_named_colors_css4_rgb_hsl_hex_alpha_and_transparent(self):
+        from pptx import Presentation
+        from pptx.dml.color import RGBColor
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+        from pptx.oxml.ns import qn
+
+        sys.path.insert(0, str(SKILL_ROOT / "scripts"))
+        from lib.svg_to_ppt import convert_svgs_to_pptx
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            svg = root / "colors.svg"
+            svg.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <rect x="100" y="100" width="120" height="80" fill="red"/>\n'
+                '  <rect x="260" y="100" width="120" height="80" fill="rebeccapurple"/>\n'
+                '  <rect x="420" y="100" width="120" height="80" fill="hsl(240, 100%, 50%)"/>\n'
+                '  <rect x="580" y="100" width="120" height="80" fill="rgb(10 20 30 / 50%)"/>\n'
+                '  <rect x="740" y="100" width="120" height="80" fill="#0f08"/>\n'
+                '  <rect x="900" y="100" width="120" height="80" fill="transparent" stroke="transparent" stroke-width="2"/>\n'
+                '  <text x="100" y="300" font-family="PingFang SC" font-size="32" fill="red">Standard Red</text>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            out_pptx = root / "colors.pptx"
+            convert_svgs_to_pptx([svg], out_pptx)
+
+            prs = Presentation(out_pptx)
+            slide = prs.slides[0]
+            rects = sorted(
+                [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.AUTO_SHAPE],
+                key=lambda s: s.left,
+            )
+            self.assertEqual(len(rects), 6)
+
+            # 1) CSS red -> standard #FF0000 (255, 0, 0), NOT crimson (230, 0, 18)
+            self.assertEqual(rects[0].fill.fore_color.rgb, RGBColor(255, 0, 0))
+            # 2) Standard CSS Color 4 named color rebeccapurple -> #663399 (102, 51, 153)
+            self.assertEqual(rects[1].fill.fore_color.rgb, RGBColor(102, 51, 153))
+            # 3) hsl(240, 100%, 50%) -> #0000FF (0, 0, 255)
+            self.assertEqual(rects[2].fill.fore_color.rgb, RGBColor(0, 0, 255))
+            # 4) CSS4 rgb(10 20 30 / 50%) -> (10, 20, 30) with alpha 50000
+            self.assertEqual(rects[3].fill.fore_color.rgb, RGBColor(10, 20, 30))
+            alpha3 = rects[3]._element.find(".//" + qn("a:solidFill") + "/" + qn("a:srgbClr") + "/" + qn("a:alpha"))
+            self.assertIsNotNone(alpha3)
+            self.assertEqual(int(alpha3.get("val")), 50000)
+            # 5) 4-digit hex #0f08 -> #00FF00 with alpha 0x88/255 (~53333)
+            self.assertEqual(rects[4].fill.fore_color.rgb, RGBColor(0, 255, 0))
+            alpha4 = rects[4]._element.find(".//" + qn("a:solidFill") + "/" + qn("a:srgbClr") + "/" + qn("a:alpha"))
+            self.assertIsNotNone(alpha4)
+            self.assertAlmostEqual(int(alpha4.get("val")), round((0x88 / 255.0) * 100000), delta=2)
+            # 6) transparent fill & stroke -> noFill on both spPr and a:ln
+            spPr5 = rects[5]._element.find(qn("p:spPr"))
+            self.assertIsNotNone(spPr5.find(qn("a:noFill")))
+            ln5 = spPr5.find(qn("a:ln"))
+            self.assertIsNotNone(ln5)
+            self.assertIsNotNone(ln5.find(qn("a:noFill")))
+
+            # 7) Text with fill="red" also renders as #FF0000
+            text_shapes = [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.TEXT_BOX]
+            self.assertEqual(len(text_shapes), 1)
+            self.assertEqual(text_shapes[0].text_frame.paragraphs[0].runs[0].font.color.rgb, RGBColor(255, 0, 0))
+
+    def test_pptx_embeds_data_uri_images_cleanly_without_temp_file_leaks(self):
+        import base64
+        import io
+        from PIL import Image
+        from pptx import Presentation
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+        sys.path.insert(0, str(SKILL_ROOT / "scripts"))
+        from lib.svg_to_ppt import convert_svgs_to_pptx
+
+        def _data_uri(fmt, mime, size, rgb):
+            buf = io.BytesIO()
+            Image.new("RGB", size, rgb).save(buf, format=fmt)
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            return f"data:{mime};base64,{b64}"
+
+        png_uri = _data_uri("PNG", "image/png", (80, 40), (0x1D, 0x4E, 0xD8))
+        jpg_uri = _data_uri("JPEG", "image/jpeg", (60, 60), (0x16, 0xA3, 0x4A))
+        webp_uri = _data_uri("WEBP", "image/webp", (90, 45), (0xEA, 0x58, 0x0C))
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            proj = root / "data-uri-proj"
+            self.assertEqual(_run_cli("init", str(proj), "--title", "Data URI Deck").returncode, 0)
+
+            working = proj / "slides" / "p01.svg"
+            working.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect id="bg" data-workbench-id="bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <text id="title" data-workbench-id="title" x="96" y="120" font-family="PingFang SC" font-size="36" fill="#111827">Data URI Deck</text>\n'
+                f'  <image id="img_png" data-workbench-id="img_png" x="100" y="240" width="240" height="120" preserveAspectRatio="xMidYMid meet" href="{png_uri}"/>\n'
+                f'  <image id="img_jpg" data-workbench-id="img_jpg" x="420" y="240" width="180" height="180" preserveAspectRatio="xMidYMid slice" href="{jpg_uri}"/>\n'
+                f'  <image id="img_webp" data-workbench-id="img_webp" x="700" y="240" width="240" height="120" preserveAspectRatio="xMidYMid meet" href="{webp_uri}"/>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            chk = _run_cli("check", str(proj), "--summary")
+            self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+
+            before_leaks = set(Path(tempfile.gettempdir()).glob("pb-data-img-*"))
+            exp = _run_cli("export", str(proj), "--format", "pptx")
+            self.assertEqual(exp.returncode, 0, exp.stdout + exp.stderr)
+            out = json.loads(exp.stdout)
+            self.assertTrue(out["ok"])
+
+            after_leaks = set(Path(tempfile.gettempdir()).glob("pb-data-img-*"))
+            self.assertEqual(after_leaks - before_leaks, set())
+
+            prs = Presentation(out["output_path"])
+            pics = sorted(
+                [s for s in prs.slides[0].shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE],
+                key=lambda s: s.left,
+            )
+            self.assertEqual(len(pics), 3)
+            self.assertAlmostEqual(pics[0].width / pics[0].height, 2.0, places=2)
+            self.assertAlmostEqual(pics[1].width / pics[1].height, 1.0, places=2)
+            self.assertAlmostEqual(pics[2].width / pics[2].height, 2.0, places=2)
+
+            # Malformed data URI fails cleanly without writing a broken PPTX
+            bad_svg = root / "bad_data_uri.svg"
+            bad_svg.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <image x="100" y="200" width="200" height="200" preserveAspectRatio="xMidYMid meet" href="data:image/png;base64,!!!invalid!!!"/>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            bad_pptx = root / "bad_data_uri.pptx"
+            with self.assertRaises(ValueError):
+                convert_svgs_to_pptx([bad_svg], bad_pptx)
+            self.assertFalse(bad_pptx.exists())
+
+    def test_pptx_export_cache_invalidates_when_converter_fingerprint_changes(self):
+        import os
+        import shutil
+        import time
+
+        sys.path.insert(0, str(SKILL_ROOT / "scripts"))
+        import export_deck
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            proj = root / "cache-proj"
+            self.assertEqual(_run_cli("init", str(proj), "--title", "Converter Cache Deck").returncode, 0)
+
+            exp1 = _run_cli("export", str(proj), "--format", "pptx")
+            self.assertEqual(exp1.returncode, 0, exp1.stdout + exp1.stderr)
+            rec1 = json.loads(exp1.stdout)
+            snap_path = rec1["snapshot_path"]
+            job_pptx = Path(rec1["output_path"])
+            job_rec = job_pptx.parent / "export.json"
+            self.assertTrue(rec1.get("converter", "").startswith("lib/svg_to_ppt.py:sha256:"))
+
+            # Stamp deterministic older mtime so cache hit vs regeneration is unambiguously observable
+            old_ts = time.time() - 60.0
+            os.utime(job_pptx, (old_ts, old_ts))
+            mtime_before = job_pptx.stat().st_mtime_ns
+
+            # 1) Unchanged converter -> reuses cached PPTX without regenerating
+            exp2 = _run_cli("export", str(proj), "--snapshot", snap_path, "--format", "pptx")
+            self.assertEqual(exp2.returncode, 0, exp2.stdout + exp2.stderr)
+            self.assertEqual(job_pptx.stat().st_mtime_ns, mtime_before)
+
+            # 2) Simulate stale cached export created by an older converter fingerprint
+            stale_doc = json.loads(job_rec.read_text(encoding="utf-8"))
+            stale_doc["converter"] = "lib/svg_to_ppt.py:sha256:" + ("0" * 64)
+            job_rec.write_text(json.dumps(stale_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            exp3 = _run_cli("export", str(proj), "--snapshot", snap_path, "--format", "pptx")
+            self.assertEqual(exp3.returncode, 0, exp3.stdout + exp3.stderr)
+            rec3 = json.loads(exp3.stdout)
+            self.assertTrue(rec3["ok"])
+            self.assertEqual(rec3["converter"], rec1["converter"])
+            self.assertGreater(job_pptx.stat().st_mtime_ns, mtime_before)
+
+            # 3) Fingerprint tracks both svg_to_ppt.py and shared color helper lib/css_color.py
+            fake_scripts = root / "scripts"
+            shutil.copytree(SCRIPTS_DIR / "lib", fake_scripts / "lib")
+            fp_base = export_deck.pptx_converter_fingerprint(fake_scripts)
+            (fake_scripts / "lib" / "svg_to_ppt.py").write_text(
+                (fake_scripts / "lib" / "svg_to_ppt.py").read_text(encoding="utf-8") + "\n# edit\n",
+                encoding="utf-8",
+            )
+            fp_after_ppt = export_deck.pptx_converter_fingerprint(fake_scripts)
+            self.assertNotEqual(fp_base, fp_after_ppt)
+            (fake_scripts / "lib" / "css_color.py").write_text(
+                (fake_scripts / "lib" / "css_color.py").read_text(encoding="utf-8") + "\n# edit\n",
+                encoding="utf-8",
+            )
+            fp_after_color = export_deck.pptx_converter_fingerprint(fake_scripts)
+            self.assertNotEqual(fp_after_ppt, fp_after_color)
+
+    def test_svg_id_isolation_rewrites_unquoted_and_quoted_url_refs_for_workbench_pdf_and_check(self):
+        import xml.etree.ElementTree as ET
+
+        sys.path.insert(0, str(SKILL_ROOT / "scripts"))
+        from check_svg import validate_file
+        from export_deck import build_pdf_html
+        from lib.canvas_frame import Canvas, FRAME_H_INT, FRAME_W_INT
+        from lib.svg_inline_view import inline_svg_document
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            proj = root / "url-quote-proj"
+            self.assertEqual(_run_cli("init", str(proj), "--title", "Quoted URL Isolation").returncode, 0)
+
+            svg_content = (
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <defs>\n'
+                '    <linearGradient id="darkGrad" x1="0%" y1="0%" x2="100%" y2="0%">\n'
+                '      <stop offset="0%" stop-color="#0F172A"/>\n'
+                '      <stop offset="100%" stop-color="#1E293B"/>\n'
+                '    </linearGradient>\n'
+                '    <clipPath id="cardClip"><rect x="100" y="200" width="500" height="240" rx="16"/></clipPath>\n'
+                '  </defs>\n'
+                '  <rect id="bg" data-workbench-id="bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <rect id="r_unquoted" x="100" y="200" width="500" height="240" fill="url(#darkGrad)" clip-path="url(#cardClip)"/>\n'
+                '  <rect id="r_single" x="660" y="200" width="500" height="240" fill="url(\'#darkGrad\')" clip-path="url(\'#cardClip\')"/>\n'
+                '  <rect id="r_double" x="1220" y="200" width="500" height="240" fill=\'url("#darkGrad")\' clip-path=\'url("#cardClip")\'/>\n'
+                '  <rect id="r_style" x="100" y="500" width="500" height="180" style="fill: url( \'#darkGrad\' ); clip-path: url( &quot;#cardClip&quot; );"/>\n'
+                '  <text id="on_single_grad" x="720" y="330" font-family="PingFang SC" font-size="28" fill="#FFFFFF">White On Quoted Gradient</text>\n'
+                '</svg>\n'
+            )
+            working = proj / "slides" / "p01.svg"
+            working.write_text(svg_content, encoding="utf-8")
+            self.assertEqual(_run_cli("commit", "--root", str(proj), "--page", "p01").returncode, 0)
+
+            # 1) check_svg recognizes quoted url('#darkGrad') so white text over it passes WCAG contrast
+            rep = validate_file(working)
+            low_contrast = [i for i in rep["issues"] if i["code"] == "LOW_CONTRAST_TEXT"]
+            self.assertEqual(low_contrast, [], rep["issues"])
+
+            # 2) Workbench inline_svg via store get rewrites ALL unquoted + quoted + style url() refs
+            get_res, page_data = _run_store(proj, {"op": "get", "page_key": "p01"}, browser=True)
+            self.assertEqual(get_res.returncode, 0, get_res.stderr)
+            inline_svg = page_data["inline_svg"]
+            self.assertIn('id="rvsvg_p01_darkGrad"', inline_svg)
+            self.assertIn('id="rvsvg_p01_cardClip"', inline_svg)
+            self.assertNotIn("#darkGrad", inline_svg)
+            self.assertNotIn("#cardClip", inline_svg)
+            parsed_inline = ET.fromstring(inline_svg)
+            by_orig = {n.get("data-orig-id"): n for n in parsed_inline.iter() if n.get("data-orig-id")}
+            for rid in ("r_unquoted", "r_single", "r_double", "r_style"):
+                self.assertIn("url(#rvsvg_p01_darkGrad)", by_orig[rid].get("fill", ""), rid)
+                self.assertIn("url(#rvsvg_p01_cardClip)", by_orig[rid].get("clip-path", ""), rid)
+            self.assertIn("url(#rvsvg_p01_darkGrad)", by_orig["r_style"].get("style", ""))
+            self.assertIn("url(#rvsvg_p01_cardClip)", by_orig["r_style"].get("style", ""))
+
+            # 3) PDF HTML isolation also rewrites ALL quoted url() refs without dangling original IDs
+            snap_res, snap_data = _run_store(proj, {"op": "snapshot", "operation_id": "op_url_snap", "purpose": "slides"})
+            self.assertEqual(snap_res.returncode, 0, snap_res.stderr)
+            pdf_html = build_pdf_html(snap_data, Canvas())
+            self.assertIn('id="pdfsvg_1_darkGrad"', pdf_html)
+            self.assertIn('id="pdfsvg_1_cardClip"', pdf_html)
+            self.assertNotIn("#darkGrad", pdf_html)
+            self.assertNotIn("#cardClip", pdf_html)
+
+            # 4) Default fallback viewBox matches canvas_frame constants
+            bare_inlined = inline_svg_document(
+                '<svg xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="10" height="10"/></svg>',
+                working,
+                proj,
+                id_prefix="t_",
+            )
+            self.assertIn(f'viewBox="0 0 {FRAME_W_INT} {FRAME_H_INT}"', bare_inlined)
+
+    def test_image_export_slot_with_filter_marker_mask_and_rotate_passes_check_and_exports_pptx_fallback(self):
+        from pptx import Presentation
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+        with tempfile.TemporaryDirectory() as raw:
+            proj = Path(raw) / "fx-slot-proj"
+            init_res = _run_cli("init", str(proj), "--title", "Escape Hatch Deck")
+            self.assertEqual(init_res.returncode, 0, init_res.stderr)
+
+            (proj / "slides" / "p01.svg").write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <defs>\n'
+                '    <filter id="cardShadow"><feDropShadow dx="0" dy="8" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.25"/></filter>\n'
+                '    <marker id="fxArrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">'
+                '<path d="M0,0 L10,5 L0,10 z" fill="#4F46E5"/></marker>\n'
+                '    <mask id="fxMask"><rect x="120" y="240" width="760" height="440" rx="24" fill="#FFFFFF"/></mask>\n'
+                '  </defs>\n'
+                '  <rect id="bg" data-workbench-id="bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <text id="outer_title" data-workbench-id="outer_title" x="96" y="130" font-size="44" font-weight="700" font-family="PingFang SC" fill="#111827">Editable Outer Headline</text>\n'
+                '  <g data-slot-id="hero_fx" data-slot-export="image">\n'
+                '    <rect x="160" y="280" width="460" height="240" rx="20" fill="#EEF2FF" stroke="#4F46E5" stroke-width="3" filter="url(#cardShadow)" transform="rotate(-6 390 400)"/>\n'
+                '    <line x1="200" y1="580" x2="620" y2="580" stroke="#4F46E5" stroke-width="4" marker-end="url(#fxArrow)"/>\n'
+                '    <rect x="640" y="280" width="220" height="240" fill="#DBEAFE" mask="url(#fxMask)"/>\n'
+                '    <text x="390" y="408" text-anchor="middle" font-size="24" font-weight="550" font-family="PingFang SC" fill="#1E1B4B" textLength="180">Rasterized Slot Label</text>\n'
+                '  </g>\n'
+                '  <text id="outer_caption" data-workbench-id="outer_caption" x="96" y="960" font-size="24" font-family="PingFang SC" fill="#374151">Editable Outer Caption</text>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+
+            chk = _run_cli("check", str(proj), "--summary")
+            self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+            chk_out = json.loads(chk.stdout)
+            self.assertTrue(chk_out["ok"], chk_out)
+            self.assertEqual(chk_out["pages"][0]["status"], "pass", chk_out)
+
+            exp = _run_cli("export", str(proj), "--format", "pptx")
+            self.assertEqual(exp.returncode, 0, exp.stdout + exp.stderr)
+            exp_out = json.loads(exp.stdout)
+            self.assertTrue(exp_out["ok"], exp_out)
+
+            job_dir = proj / "_internal" / "06_board_output" / exp_out["snapshot_id"]
+            conv = json.loads((job_dir / "conversion.json").read_text(encoding="utf-8"))
+            self.assertEqual(conv["status"], "ok", conv)
+            fallback_ids = {s["slot_id"] for s in conv["pages"][0]["image_fallback_slots"]}
+            self.assertEqual(fallback_ids, {"hero_fx"}, conv)
+
+            prs = Presentation(job_dir / "final_deck.pptx")
+            slide = prs.slides[0]
+            text_runs = "\n".join(s.text_frame.text for s in slide.shapes if s.has_text_frame)
+            self.assertIn("Editable Outer Headline", text_runs)
+            self.assertIn("Editable Outer Caption", text_runs)
+            self.assertNotIn("Rasterized Slot Label", text_runs)
+
+            pics = [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+            self.assertEqual(len(pics), 1)
+            self.assertEqual(pics[0].image.blob[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertGreater(pics[0].width, 0)
+            self.assertGreater(pics[0].height, 0)
+
+    def test_pptx_export_honors_declarative_native_slot_without_chart_engine_special_case(self):
+        from pptx import Presentation
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+        sys.path.insert(0, str(SKILL_ROOT / "scripts"))
+        from lib.svg_to_ppt import convert_svgs_to_pptx
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            svg_path = root / "p01.svg"
+            svg_path.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <defs>\n'
+                '    <clipPath id="curvedBarClip"><path d="M0,0L200,0C205,0,210,5,210,10L210,60Z"/></clipPath>\n'
+                '  </defs>\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <g data-slot-id="chart_native" data-slot-engine="chart" data-slot-export="native">\n'
+                '    <rect x="120" y="240" width="210" height="60" fill="#2158DF" clip-path="url(#curvedBarClip)"/>\n'
+                '    <text x="350" y="278" font-family="PingFang SC" font-size="22" fill="#111827">Native Declared Chart</text>\n'
+                '  </g>\n'
+                '  <g data-slot-id="chart_unmarked" data-slot-engine="chart">\n'
+                '    <rect x="120" y="420" width="210" height="60" fill="#2158DF" clip-path="url(#curvedBarClip)"/>\n'
+                '    <text x="350" y="458" font-family="PingFang SC" font-size="22" fill="#111827">Unmarked Complex Clip</text>\n'
+                '  </g>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            out_pptx = root / "out.pptx"
+            report = convert_svgs_to_pptx([svg_path], out_pptx)
+            fallback_ids = {s["slot_id"] for s in report["pages"][0]["image_fallback_slots"]}
+            # Explicit data-slot-export="native" stays native; unmarked chart with complex clipPath is NOT exempted by engine name
+            self.assertNotIn("chart_native", fallback_ids)
+            self.assertIn("chart_unmarked", fallback_ids)
+
+            prs = Presentation(out_pptx)
+            slide = prs.slides[0]
+            all_text = "\n".join(s.text_frame.text for s in slide.shapes if s.has_text_frame)
+            self.assertIn("Native Declared Chart", all_text)
+            self.assertNotIn("Unmarked Complex Clip", all_text)
+            pics = [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+            self.assertEqual(len(pics), 1)
 
 
 if __name__ == "__main__":

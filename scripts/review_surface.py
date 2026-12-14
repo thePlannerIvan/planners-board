@@ -4,12 +4,10 @@ import base64
 import json
 import os
 from pathlib import Path
-import re
 import shlex
 import sys
 import uuid
-
-from PIL import Image
+import xml.etree.ElementTree as ET
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -21,7 +19,6 @@ from board_store import (  # noqa: E402
     PNG as PREVIEW_PAGES_REL,
     SOURCE_ASSETS_REL,
     STORE,
-    VIEW,
     StoreError,
     atomic,
     commit as store_commit,
@@ -32,39 +29,41 @@ from board_store import (  # noqa: E402
 from lib.common import sha256_bytes, sha256_file  # noqa: E402
 from lib.planners_modules import resolve_module  # noqa: E402
 from lib.session_lease import takeover_dsh  # noqa: E402
+from lib.svg_style_inline import (  # noqa: E402
+    SVG_NS,
+    inline_svg_styles_and_vars,
+    strip_style_elements,
+    upsert_root_theme_style,
+)
 from lib.workbench_html_builder import build_workbench_html, builder_fingerprint  # noqa: E402
-from template_ops import DEFAULT_LIBRARY_DIR, PACK_CONTRACT  # noqa: E402
+from template_ops import (  # noqa: E402
+    DEFAULT_THEMES_DIR,
+    LEGACY_PACK_CONTRACT,
+    THEME_CONTRACT,
+    resolve_layouts_dir,
+    resolve_project_theme_dir,
+)
 
 sys.path.insert(0, str(resolve_module("planners-review-core") / "scripts" / "lib"))
 import review_host  # noqa: E402
+
+ET.register_namespace("", SVG_NS)
+ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
 
 REVIEW_DIR_REL = "_internal/05_review"
 SURFACE_REL = f"{REVIEW_DIR_REL}/review-surface.json"
 ENTRY_REL = "02_visual_review.html"
 SNAPSHOT_REL = f"{REVIEW_DIR_REL}/snapshot.json"
-FEEDBACK_REL = f"{REVIEW_DIR_REL}/feedback.json"
 DRAFT_REL = f"{REVIEW_DIR_REL}/draft.json"
-GALLERY_REL = f"{REVIEW_DIR_REL}/template_gallery"
-HOST_STATE_REL = f"{REVIEW_DIR_REL}/{review_host.HOST_STATE_NAME}"
-WAKE_LOG_REL = f"{REVIEW_DIR_REL}/{review_host.WAKE_LOG_NAME}"
 
 SURFACE_ID = "planners-board/visual"
 COMMAND_BACKEND = "planners-board/1"
-WAKE_TEXT = "{unit} 有新的画布工作台修改任务；读取持久任务及其页面版本，只修改任务范围。"
-
-
-def _safe_name(value):
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", str(value)).strip(".-") or "item"
+WAKE_TEXT = "planners-board event=task unit={unit}"
 
 
 def surface_path(root):
     """Return the review-surface.json path for a planners-board project."""
     return Path(root) / SURFACE_REL
-
-
-def feedback_path(root):
-    """Return the feedback.json path relative to the surface file."""
-    return surface_path(root).parent / "feedback.json"
 
 
 def host_state_path(root):
@@ -84,7 +83,6 @@ def surface_document(root):
         "project_root": up,
         "dir": up,
         "entry": ENTRY_REL,
-        "feedback": "feedback.json",
         "draft": "draft.json",
         "wake": {"mode": "steer", "text": WAKE_TEXT},
         "capabilities": ["asset-upload", "draft", "command"],
@@ -105,119 +103,171 @@ def validate_surface(root):
     return review_host.validate_surface(surface_path(root))
 
 
-def _applied_template(root):
-    pack = Path(root) / "_internal" / "template_pack"
-    if pack.is_dir():
-        manifest = load(pack / "manifest.json", {}) or {}
-        return manifest, pack
+def _applied_theme(root):
+    theme_dir, _ = resolve_project_theme_dir(root)
+    if theme_dir is not None:
+        manifest = load(theme_dir / "manifest.json", {}) or {}
+        return manifest, theme_dir
     return {}, None
 
 
-def _thumb(root, template_key, key, src, cache):
-    src = Path(src)
-    if not src.is_file():
-        return ""
-    relative = f"{GALLERY_REL}/{_safe_name(template_key)}/{_safe_name(key)}.jpg"
-    destination = Path(root) / relative
-    stamp = f"{src.stat().st_mtime_ns}:{src.stat().st_size}"
-    cache_key = f"{template_key}|{key}"
-    cached = cache.get(cache_key)
-    if isinstance(cached, dict) and cached.get("stamp") == stamp and destination.is_file():
-        return relative
-    try:
-        with Image.open(src) as raw_img:
-            image = raw_img.convert("RGB")
-            image.thumbnail((640, 360))
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            image.save(destination, "JPEG", quality=84)
-    except (OSError, ValueError):
-        return ""
-    cache[cache_key] = {"stamp": stamp, "src": str(src)}
-    return relative
+def _load_shared_layouts(library_root=None, layouts_root=None, fallback_pack=None):
+    candidates = []
+    if library_root != "" or layouts_root:
+        candidates.append(resolve_layouts_dir(library_dir=library_root, layouts_dir=layouts_root))
+    if fallback_pack is not None:
+        candidates.append(Path(fallback_pack).resolve())
 
-
-def _template_entry(root, template_id, manifest, pack_root, cache, *, applied=False):
-    pack = Path(pack_root).resolve()
-    layouts_doc = load(pack / "layouts.json", {}) or {}
-    layouts = []
-    for item in layouts_doc.get("layouts", []):
-        if not isinstance(item, dict) or not item.get("layout_id"):
+    for base_dir in candidates:
+        layouts_json = base_dir / "layouts.json"
+        if not layouts_json.is_file():
             continue
-        lid = str(item["layout_id"])
-        preview_rel = str(item.get("preview") or "")
-        thumb = _thumb(root, template_id, lid, pack / preview_rel, cache) if preview_rel else ""
-        if not thumb and item.get("svg"):
-            svg_src = (pack / str(item["svg"])).resolve()
-            if pack in svg_src.parents and svg_src.suffix.lower() == ".svg" and svg_src.is_file():
-                thumb = "data:image/svg+xml;base64," + base64.b64encode(svg_src.read_bytes()).decode("ascii")
+        doc = load(layouts_json, {}) or {}
+        items = []
+        for item in doc.get("layouts", []):
+            if not isinstance(item, dict) or not item.get("layout_id"):
+                continue
+            lid = str(item["layout_id"])
+            svg_rel = str(item.get("svg") or "")
+            svg_markup = ""
+            if svg_rel:
+                svg_src = (base_dir / svg_rel).resolve()
+                if base_dir in svg_src.parents and svg_src.suffix.lower() == ".svg" and svg_src.is_file():
+                    svg_markup = svg_src.read_text(encoding="utf-8")
+            items.append(
+                {
+                    "layout_id": lid,
+                    "name": str(item.get("name") or item.get("family") or lid),
+                    "number": str(item.get("family") or ""),
+                    "description": str(item.get("use_for") or ""),
+                    "svg": svg_markup,
+                }
+            )
+        if items:
+            return items, base_dir
+    return [], None
+
+
+def _render_themed_svg_data_uri(svg_markup, tokens_css):
+    """Apply theme CSS tokens directly to a shared layout SVG and encode as crisp vector data URI."""
+    if not svg_markup:
+        return ""
+    try:
+        svg_root = ET.fromstring(svg_markup)
+        if tokens_css:
+            upsert_root_theme_style(svg_root, tokens_css)
+            inline_svg_styles_and_vars(svg_root)
+            strip_style_elements(svg_root)
+        rendered = ET.tostring(svg_root, encoding="utf-8")
+    except (ET.ParseError, ValueError):
+        rendered = svg_markup.encode("utf-8")
+    return "data:image/svg+xml;base64," + base64.b64encode(rendered).decode("ascii")
+
+
+def _theme_entry(theme_id, manifest, theme_root, shared_layouts, *, applied=False):
+    theme_dir = Path(theme_root).resolve()
+    tokens_path = theme_dir / "tokens.css"
+    tokens_css = tokens_path.read_text(encoding="utf-8") if tokens_path.is_file() else ""
+    layouts = []
+    for item in shared_layouts:
+        preview = _render_themed_svg_data_uri(item.get("svg") or "", tokens_css)
         layouts.append(
             {
-                "layout_id": lid,
-                "name": str(item.get("name") or item.get("family") or lid),
-                "number": str(item.get("family") or ""),
-                "description": str(item.get("use_for") or ""),
-                "preview": thumb,
+                "layout_id": item["layout_id"],
+                "name": item["name"],
+                "number": item.get("number", ""),
+                "description": item["description"],
+                "preview": preview,
             }
         )
     cover = layouts[0].get("preview", "") if layouts else ""
+    surface_mode = str(manifest.get("surface_mode") or "")
     return {
-        "template_id": template_id,
-        "name": str(manifest.get("label") or manifest.get("name") or template_id),
-        "description": str(manifest.get("surface_mode") or manifest.get("description") or ""),
-        "schema": str(manifest.get("contract") or PACK_CONTRACT),
+        "template_id": theme_id,
+        "theme_id": theme_id,
+        "name": str(manifest.get("label") or manifest.get("name") or theme_id),
+        "description": str(surface_mode or manifest.get("description") or ""),
+        "surface_mode": surface_mode,
+        "schema": str(manifest.get("contract") or THEME_CONTRACT),
         "applied": applied,
         "selectable": True,
+        "tokens_css": tokens_css,
         "cover": cover,
         "layouts": layouts,
     }
 
 
-def build_gallery(root, library_root=None):
-    """Build Surface Grammar template & golden-layout gallery payload for Workbench."""
+def build_gallery(root, library_root=None, layouts_root=None):
+    """Build live vector Theme & shared Golden Layout gallery payload for Workbench (zero PIL/JPEG)."""
     root = Path(root)
-    cache_path = root / GALLERY_REL / "cache.json"
-    cache = load(cache_path, {})
-    if not isinstance(cache, dict):
-        cache = {}
-    manifest, pack_root = _applied_template(root)
-    applied_id = str(manifest.get("template_id") or "") if manifest else ""
+    manifest, theme_root = _applied_theme(root)
+    applied_id = str(manifest.get("theme_id") or manifest.get("template_id") or "") if manifest else ""
+    shared_layouts, _ = _load_shared_layouts(
+        library_root=library_root,
+        layouts_root=layouts_root,
+        fallback_pack=theme_root,
+    )
+
     templates = []
-    if pack_root:
+    if theme_root is not None:
         templates.append(
-            _template_entry(root, applied_id or "project-template", manifest, pack_root, cache, applied=True)
+            _theme_entry(
+                applied_id or "project-theme",
+                manifest,
+                theme_root,
+                shared_layouts,
+                applied=True,
+            )
         )
     if library_root != "":
-        library = Path(library_root) if library_root else DEFAULT_LIBRARY_DIR
+        library = Path(library_root) if library_root else DEFAULT_THEMES_DIR
         if library.is_dir():
             for manifest_path in sorted(library.glob("*/manifest.json")):
                 data = load(manifest_path, {}) or {}
-                if data.get("contract") != PACK_CONTRACT:
+                if data.get("contract") not in (THEME_CONTRACT, LEGACY_PACK_CONTRACT):
                     continue
-                tid = str(data.get("template_id") or manifest_path.parent.name)
+                tid = str(data.get("theme_id") or data.get("template_id") or manifest_path.parent.name)
                 if tid == applied_id:
                     continue
-                templates.append(_template_entry(root, tid, data, manifest_path.parent, cache, applied=False))
-    atomic(cache_path, encoded(cache))
-    return {"applied_template_id": applied_id, "templates": templates}
+                templates.append(_theme_entry(tid, data, manifest_path.parent, shared_layouts, applied=False))
+
+    return {
+        "applied_template_id": applied_id,
+        "applied_theme_id": applied_id,
+        "layouts": shared_layouts,
+        "templates": templates,
+    }
 
 
-def gallery_fingerprint(root, library_root=None):
-    """Compute fingerprint for the applied pack and available Surface Grammar library."""
+def gallery_fingerprint(root, library_root=None, layouts_root=None):
+    """Compute fingerprint for the applied theme, available themes library, and shared layouts catalog."""
     root = Path(root)
     entries = []
-    manifest, pack_root = _applied_template(root)
-    if pack_root:
-        entries.append(["applied", str(manifest.get("template_id") or ""), str(manifest.get("pack_sha256") or "")])
+    manifest, theme_root = _applied_theme(root)
+    if theme_root is not None:
+        tid = str(manifest.get("theme_id") or manifest.get("template_id") or "")
+        entries.append(
+            [
+                "applied",
+                tid,
+                str(manifest.get("pack_sha256") or ""),
+                sha256_file(theme_root / "tokens.css", missing_ok=True),
+            ]
+        )
     if library_root != "":
-        library = Path(library_root) if library_root else DEFAULT_LIBRARY_DIR
+        library = Path(library_root) if library_root else DEFAULT_THEMES_DIR
         if library.is_dir():
             for manifest_path in sorted(library.glob("*/manifest.json")):
                 data = load(manifest_path, {}) or {}
-                if data.get("contract") != PACK_CONTRACT:
+                if data.get("contract") not in (THEME_CONTRACT, LEGACY_PACK_CONTRACT):
                     continue
-                entries.append(
-                    ["library", str(data.get("template_id") or manifest_path.parent.name), str(data.get("pack_sha256") or "")]
-                )
+                tid = str(data.get("theme_id") or data.get("template_id") or manifest_path.parent.name)
+                entries.append(["library", tid, str(data.get("pack_sha256") or "")])
+        ldir = resolve_layouts_dir(library_dir=library_root, layouts_dir=layouts_root)
+        if ldir.is_dir():
+            entries.append(["layouts_json", sha256_file(ldir / "layouts.json", missing_ok=True)])
+            for svg_file in sorted(ldir.glob("*.svg")):
+                entries.append(["layout_svg", svg_file.name, sha256_file(svg_file, missing_ok=True)])
     return sha256_bytes(json.dumps(entries, ensure_ascii=False, sort_keys=True).encode("utf-8"))[:16]
 
 
@@ -246,30 +296,12 @@ def _page_snapshot_summary(root, head):
     return revisions, png_hashes
 
 
-def _previous_page_feedback(root, revisions):
-    old = (load(Path(root) / FEEDBACK_REL, {}) or {}).get("pages", {})
-    if not isinstance(old, dict):
-        return {}
-    carried = {}
-    for key, rev in revisions.items():
-        item = old.get(key)
-        if not isinstance(item, dict) or item.get("revision") == rev:
-            continue
-        carried[key] = {
-            "previousFeedback": str(item.get("feedback") or ""),
-            "previousAnnotations": item.get("annotations") or [],
-            "previousAssets": item.get("assets") or [],
-        }
-    return carried
-
-
-def generate(root, template_path=None, library_root=None):
+def generate(root, template_path=None, library_root=None, layouts_root=None):
     """Build 02_visual_review.html, _internal/05_review/snapshot.json, and review-surface.json."""
     root = Path(root).resolve()
     head = store_ensure(root)
     content = load(root / CONTENT_REL, {}) or {}
     revisions, png_hashes = _page_snapshot_summary(root, head)
-    carried = _previous_page_feedback(root, revisions)
 
     snap = {
         "review_id": uuid.uuid4().hex,
@@ -277,7 +309,7 @@ def generate(root, template_path=None, library_root=None):
         "revisions": revisions,
         "png_hashes": png_hashes,
         "template_sha256": template_fingerprint(),
-        "gallery_sha256": gallery_fingerprint(root, library_root),
+        "gallery_sha256": gallery_fingerprint(root, library_root, layouts_root=layouts_root),
         "source_sha256": _source_digest(root),
     }
 
@@ -285,14 +317,11 @@ def generate(root, template_path=None, library_root=None):
     data = {
         "project": content.get("project") or (load(root / MANIFEST_REL, {}) or {}).get("project") or root.name,
         "review_id": snap["review_id"],
-        "snapshot": SNAPSHOT_REL,
         "draft": DRAFT_REL,
         "order": list(head["order"]),
-        "workbench_root": str(root),
-        "canvas": head.get("canvas") or {"width": 1920, "height": 1080},
         "export_command_base": f"python3 {shlex.quote(str(board_cli))} export --root {shlex.quote(str(root))}",
         "local_fallback_command": f"python3 {shlex.quote(str(Path(__file__).resolve()))} {shlex.quote(str(root))}",
-        "gallery": build_gallery(root, library_root),
+        "gallery": build_gallery(root, library_root, layouts_root=layouts_root),
         "pages": [],
     }
 
@@ -306,21 +335,13 @@ def generate(root, template_path=None, library_root=None):
                 "key": key,
                 "title": p_input.get("title") or meta.get("title") or key,
                 "png": f"{PREVIEW_PAGES_REL}/{key}.png",
-                "svg": f"{VIEW}/{key}.svg",
                 "svgMarkup": stored.get("inline_svg") or "",
                 "revision": stored.get("revision"),
                 "layout_id": stored.get("layout_id", ""),
-                "svg_path": stored.get("svg_path", ""),
                 "notes": stored.get("notes", ""),
-                "human_text_ledger": stored.get("human_text_ledger", {"edits": {}, "deleted": {}}),
-                "human_asset_ledger": stored.get("human_asset_ledger", {}),
                 "history": stored.get("history", []),
                 "parent": stored.get("parent"),
-                "preview_pending": not (root / PREVIEW_PAGES_REL / f"{key}.png").is_file(),
                 "version": stored.get("revision") or "",
-                "png_sha256": png_hashes.get(key, ""),
-                "assets": stored.get("assets", []),
-                **carried.get(key, {}),
             }
         )
 
@@ -334,7 +355,7 @@ def generate(root, template_path=None, library_root=None):
     return snap
 
 
-def _is_snapshot_current(root, library_root=None):
+def _is_snapshot_current(root, library_root=None, layouts_root=None):
     root = Path(root)
     snap = load(root / SNAPSHOT_REL)
     entry = root / ENTRY_REL
@@ -352,14 +373,14 @@ def _is_snapshot_current(root, library_root=None):
         return False
     if snap.get("template_sha256") != template_fingerprint():
         return False
-    if snap.get("gallery_sha256") != gallery_fingerprint(root, library_root):
+    if snap.get("gallery_sha256") != gallery_fingerprint(root, library_root, layouts_root=layouts_root):
         return False
     if snap.get("source_sha256") != _source_digest(root):
         return False
     return True
 
 
-def open_review(project_dir, *, surface_only=False, port=0, open_browser=True, library_root=None):
+def open_review(project_dir, *, surface_only=False, port=0, open_browser=True, library_root=None, layouts_root=None):
     """Prepare Workbench HTML + review-surface.json and optionally launch local host."""
     if not project_dir:
         raise StoreError("missing_project", "Project root is required")
@@ -367,15 +388,14 @@ def open_review(project_dir, *, surface_only=False, port=0, open_browser=True, l
     if not ((root / STORE / "head.json").is_file() or (root / MANIFEST_REL).is_file()):
         raise StoreError("missing_project", f"Not an initialized planners-board project: {root}")
 
-    if not _is_snapshot_current(root, library_root=library_root):
-        generate(root, library_root=library_root)
+    if not _is_snapshot_current(root, library_root=library_root, layouts_root=layouts_root):
+        generate(root, library_root=library_root, layouts_root=layouts_root)
     else:
         write_surface(root)
         validate_surface(root)
 
     surface = surface_path(root).resolve()
     entry = (root / ENTRY_REL).resolve()
-    fb = feedback_path(root).resolve()
 
     if surface_only:
         takeover_dsh(root)
@@ -384,7 +404,6 @@ def open_review(project_dir, *, surface_only=False, port=0, open_browser=True, l
             "status": "surface_ready",
             "surface": str(surface),
             "entry": str(entry),
-            "feedback_path": str(fb),
             "command_backend": COMMAND_BACKEND,
             "host_started": False,
         }
@@ -395,7 +414,6 @@ def open_review(project_dir, *, surface_only=False, port=0, open_browser=True, l
         "status": "awaiting_user",
         **info,
         "entry": str(entry),
-        "feedback_path": str(fb),
         "command_backend": COMMAND_BACKEND,
         "host_state": str(host_state_path(root).resolve()),
     }

@@ -17,7 +17,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 BOARD_CLI = SCRIPTS_DIR / "board.py"
 LIB_DIR = SCRIPTS_DIR / "lib"
-TEMPLATES_DIR = SKILL_ROOT / "assets" / "templates"
+THEMES_DIR = SKILL_ROOT / "assets" / "themes"
 DIAGRAM_BUNDLE = LIB_DIR / "slot_diagram.mjs"
 CHART_BUNDLE = LIB_DIR / "slot_chart.mjs"
 THEMES = ("editorial-wireframe", "soft-bento", "dark-cockpit")
@@ -55,8 +55,8 @@ def _anchored_spec():
         "mode": "anchored",
         "nodes": [
             {
-                "id": "apex",
-                "role": "apex",
+                "id": "top",
+                "role": "node",
                 "shape": "ellipse",
                 "cx": 960,
                 "cy": 260,
@@ -90,8 +90,7 @@ def _anchored_spec():
             },
             {
                 "id": "callout_accent",
-                "role": "callout",
-                "tone": "accent-solid",
+                "role": "accent",
                 "shape": "rect",
                 "cx": 1520,
                 "cy": 480,
@@ -102,7 +101,7 @@ def _anchored_spec():
             },
         ],
         "edges": [
-            {"from": "apex", "to": "hub", "accent": True, "label": "Policy"},
+            {"from": "top", "to": "hub", "accent": True, "label": "Policy"},
             {"from": "hub", "to": "leaf", "bidirectional": True, "label": "Sync"},
         ],
         "annotations": [
@@ -124,7 +123,7 @@ def _readable_elk_spec():
         "nodes": [
             {"id": "intake", "role": "node", "label": "Intake", "sublabel": "Markdown / Brief", "w": 260, "h": 110},
             {"id": "hub", "role": "hub", "label": "Canvas IR", "sublabel": "SVG Source of Truth", "w": 280, "h": 120},
-            {"id": "export", "role": "apex", "label": "Delivery", "sublabel": "Workbench / PPTX", "w": 260, "h": 110},
+            {"id": "export", "role": "accent", "label": "Delivery", "sublabel": "Workbench / PPTX", "w": 260, "h": 110},
         ],
         "edges": [
             {"from": "intake", "to": "hub", "label": "Normalize"},
@@ -148,7 +147,7 @@ class DiagramBundleIsolationTests(unittest.TestCase):
                 spec_path.write_text(json.dumps(spec_obj, ensure_ascii=False), encoding="utf-8")
 
                 for theme_id in THEMES:
-                    theme_src = TEMPLATES_DIR / theme_id / "tokens.css"
+                    theme_src = THEMES_DIR / theme_id / "tokens.css"
                     theme_dst = iso / f"{theme_id}.tokens.css"
                     shutil.copy2(theme_src, theme_dst)
                     out_svg = iso / f"{spec_name}_{theme_id}.svg"
@@ -188,22 +187,22 @@ class DiagramBundleIsolationTests(unittest.TestCase):
                             val = node.get(attr) or ""
                             self.assertNotRegex(val, r"#[0-9A-Fa-f]{3,6}", f"Hardcoded hex in {attr}={val!r}")
 
-    def test_bento_diagram_nodes_preserve_border_contrast_and_support_muted_surface(self):
+    def test_bento_diagram_nodes_honor_zero_stroke_token_and_muted_role(self):
         with tempfile.TemporaryDirectory() as raw:
             iso = Path(raw)
             spec = {
-                "slot_id": "bento_contrast",
+                "slot_id": "bento_borderless",
                 "engine": "diagram",
                 "mode": "anchored",
                 "nodes": [
                     {"id": "plain", "role": "node", "shape": "rect", "cx": 420, "cy": 420, "w": 260, "h": 110, "label": "标准白卡"},
-                    {"id": "muted", "role": "node", "surface": "muted", "shape": "rect", "cx": 820, "cy": 420, "w": 260, "h": 110, "label": "浅灰承托"},
+                    {"id": "muted", "role": "muted", "shape": "rect", "cx": 820, "cy": 420, "w": 260, "h": 110, "label": "浅灰承托"},
                 ],
                 "edges": [{"from": "plain", "to": "muted"}],
             }
             spec_path = iso / "bento_diag.json"
             spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
-            theme_css = TEMPLATES_DIR / "soft-bento" / "tokens.css"
+            theme_css = THEMES_DIR / "soft-bento" / "tokens.css"
             out_svg = iso / "bento_diag.svg"
             proc = subprocess.run(
                 [NODE_BIN, str(DIAGRAM_BUNDLE), "--spec", str(spec_path), "--theme", str(theme_css), "--out", str(out_svg)],
@@ -215,9 +214,11 @@ class DiagramBundleIsolationTests(unittest.TestCase):
             rects = [el for el in root.iter() if el.tag.split("}")[-1] == "rect"]
             self.assertEqual(len(rects), 2)
             self.assertEqual(rects[0].get("fill"), "var(--surface)")
-            self.assertEqual(rects[0].get("stroke"), "var(--line-soft)")
-            self.assertEqual(rects[0].get("stroke-width"), "1")
+            self.assertEqual(rects[0].get("stroke"), "none")
+            self.assertIsNone(rects[0].get("stroke-width"))
+            self.assertEqual(float(rects[0].get("rx")), 18.0)
             self.assertEqual(rects[1].get("fill"), "var(--surface-muted)")
+            self.assertEqual(rects[1].get("stroke"), "none")
 
     def test_diagram_readability_floor_blocks_wide_elk_graph_and_presentation_mode(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -225,7 +226,7 @@ class DiagramBundleIsolationTests(unittest.TestCase):
             iso_bundle = iso / "slot_diagram.mjs"
             shutil.copy2(DIAGRAM_BUNDLE, iso_bundle)
             theme_dst = iso / "tokens.css"
-            shutil.copy2(TEMPLATES_DIR / "editorial-wireframe" / "tokens.css", theme_dst)
+            shutil.copy2(THEMES_DIR / "editorial-wireframe" / "tokens.css", theme_dst)
 
             wide_5_layer = {
                 "slot_id": "wide_5_layer",
@@ -308,15 +309,6 @@ def _ranked_bar_spec():
             {"label": "Manual Legend & Ticks", "value": 51},
             {"label": "Slot Compile + Visual QA", "value": 26, "highlight": True},
         ],
-        "verdictRail": {
-            "kicker": "VERDICT",
-            "heroMetric": "-68%",
-            "heroLabel": "Rework reduction",
-            "points": [
-                {"heading": "Direct labeling", "detail": "Values pinned to bar ends"},
-                {"heading": "Single accent focus", "detail": "Only target state uses --accent"},
-            ],
-        },
     }
 
 
@@ -335,7 +327,7 @@ class ChartBundleIsolationTests(unittest.TestCase):
 
             for theme_id in THEMES:
                 theme_dst = iso / f"{theme_id}.tokens.css"
-                shutil.copy2(TEMPLATES_DIR / theme_id / "tokens.css", theme_dst)
+                shutil.copy2(THEMES_DIR / theme_id / "tokens.css", theme_dst)
                 out_svg = iso / f"chart_{theme_id}.svg"
 
                 proc = subprocess.run(
@@ -351,10 +343,10 @@ class ChartBundleIsolationTests(unittest.TestCase):
                 self.assertEqual(root.tag, "g")
                 self.assertEqual(root.get("data-slot-id"), "leverage_chart")
                 self.assertEqual(root.get("data-slot-engine"), "chart")
+                self.assertEqual(root.get("data-slot-export"), "native")
                 self.assertRegex(root.get("data-slot-hash") or "", r"^[0-9a-f]{16}$")
 
                 for token in (
-                    "var(--surface)",
                     "var(--ink)",
                     "var(--ink-2)",
                     "var(--ink-3)",
@@ -395,7 +387,6 @@ class ChartBundleIsolationTests(unittest.TestCase):
                 self.assertIn("82%", non_tick_texts)
                 self.assertIn("26%", non_tick_texts)
                 self.assertIn("Manual Ellipse Geometry", non_tick_texts)
-                self.assertIn("-68%", non_tick_texts)
                 self.assertNotIn("82%", tick_texts)
                 self.assertNotIn("Effort Share (%)", tick_texts)
 
@@ -430,7 +421,7 @@ class ChartBundleIsolationTests(unittest.TestCase):
             iso_bundle = iso / "slot_chart.mjs"
             shutil.copy2(CHART_BUNDLE, iso_bundle)
             theme_dst = iso / "soft-bento.tokens.css"
-            shutil.copy2(TEMPLATES_DIR / "soft-bento" / "tokens.css", theme_dst)
+            shutil.copy2(THEMES_DIR / "soft-bento" / "tokens.css", theme_dst)
 
             line_spec = {
                 "slot_id": "trend_line_01",
@@ -517,16 +508,16 @@ class ChartBundleIsolationTests(unittest.TestCase):
             self.assertIn("var(--accent)", proc_single.stdout)
             self.assertIn('data-role="axis-tick"', proc_single.stdout)
 
-    def test_chart_verdict_rail_uses_dynamic_canvas_width(self):
+    def test_chart_default_box_uses_dynamic_canvas_dimensions(self):
         with tempfile.TemporaryDirectory() as raw:
             iso = Path(raw)
             spec_obj = _ranked_bar_spec()
-            spec_obj["box"] = {"x": 54, "y": 270, "width": 600, "height": 620}
+            spec_obj.pop("box")
             spec_obj["canvas"] = {"width": 1080, "height": 1920}
             spec_path = iso / "portrait_chart.json"
             spec_path.write_text(json.dumps(spec_obj, ensure_ascii=False), encoding="utf-8")
             theme_dst = iso / "tokens.css"
-            shutil.copy2(TEMPLATES_DIR / "soft-bento" / "tokens.css", theme_dst)
+            shutil.copy2(THEMES_DIR / "soft-bento" / "tokens.css", theme_dst)
 
             # 1) Direct bundle call with spec.canvas.width = 1080
             proc = subprocess.run(
@@ -537,12 +528,14 @@ class ChartBundleIsolationTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             root = ET.fromstring(proc.stdout)
-            rail_g = next(n for n in root.iter() if n.get("data-chart-rail") == "true")
-            rail_rect = next(n for n in rail_g if n.tag.split("}")[-1] == "rect")
-            rx = float(rail_rect.get("x"))
-            rw = float(rail_rect.get("width"))
-            # Expected right edge: 1080 - round(1080 * 0.05) = 1080 - 54 = 1026
-            self.assertEqual(round(rx + rw), 1026)
+            vg = next(n for n in root.iter() if n.get("data-vega-size"))
+            tx_m = re.match(r"translate\(([-+\d.]+),\s*([-+\d.]+)\)", vg.get("transform") or "")
+            self.assertIsNotNone(tx_m)
+            tx = float(tx_m.group(1))
+            vw, _ = [float(v) for v in vg.get("data-vega-size").split("x")]
+            self.assertEqual(tx, 54.0)
+            self.assertLessEqual(tx + vw, 1080.0)
+            self.assertNotIn("data-chart-rail", proc.stdout)
 
             # 2) Via board.py slot chart on a 1080x1920 project WITHOUT spec.canvas in JSON
             spec_no_canvas = dict(spec_obj)
@@ -555,9 +548,13 @@ class ChartBundleIsolationTests(unittest.TestCase):
             res = _run_board("slot", "chart", "--project", str(proj), "--spec", str(spec_no_canvas_path), "--out", str(frag))
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             proj_root = ET.fromstring(frag.read_text(encoding="utf-8"))
-            proj_rail_g = next(n for n in proj_root.iter() if n.get("data-chart-rail") == "true")
-            proj_rail_rect = next(n for n in proj_rail_g if n.tag.split("}")[-1] == "rect")
-            self.assertEqual(round(float(proj_rail_rect.get("x")) + float(proj_rail_rect.get("width"))), 1026)
+            proj_vg = next(n for n in proj_root.iter() if n.get("data-vega-size"))
+            proj_tx_m = re.match(r"translate\(([-+\d.]+),\s*([-+\d.]+)\)", proj_vg.get("transform") or "")
+            self.assertIsNotNone(proj_tx_m)
+            proj_tx = float(proj_tx_m.group(1))
+            proj_vw, _ = [float(v) for v in proj_vg.get("data-vega-size").split("x")]
+            self.assertEqual(proj_tx, 54.0)
+            self.assertLessEqual(proj_tx + proj_vw, 1080.0)
 
 
 def _run_board(*args):
@@ -578,7 +575,7 @@ class BoardSlotCliAndDirtyGuardTests(unittest.TestCase):
             init_res = _run_board("init", str(proj), "--title", "Slot Integration Board")
             self.assertEqual(init_res.returncode, 0, init_res.stderr)
 
-            apply_res = _run_board("template", "apply", str(proj), "--template-id", "soft-bento")
+            apply_res = _run_board("theme", "apply", str(proj), "--theme-id", "soft-bento")
             self.assertEqual(apply_res.returncode, 0, apply_res.stderr)
 
             diag_spec = base / "diag.json"
@@ -748,7 +745,7 @@ class BoardSlotCliAndDirtyGuardTests(unittest.TestCase):
                 "nodes": [
                     {"id": "intake", "role": "node", "label": "Intake", "sublabel": "Brief", "w": 240, "h": 110},
                     {"id": "hub", "role": "hub", "label": "Canvas IR", "sublabel": "SVG Source", "w": 260, "h": 120},
-                    {"id": "export", "role": "apex", "label": "Delivery", "sublabel": "Workbench", "w": 240, "h": 110},
+                    {"id": "export", "role": "accent", "label": "Delivery", "sublabel": "Workbench", "w": 240, "h": 110},
                 ],
                 "edges": [
                     {"from": "intake", "to": "hub", "label": "Normalize"},
@@ -763,7 +760,7 @@ class BoardSlotCliAndDirtyGuardTests(unittest.TestCase):
                 "edgeRouting": "ORTHOGONAL",
                 "nodes": [
                     {"id": "in", "role": "node", "label": "Input", "sublabel": "Source", "w": 240, "h": 110},
-                    {"id": "out", "role": "apex", "label": "Output", "sublabel": "Canvas", "w": 240, "h": 110},
+                    {"id": "out", "role": "accent", "label": "Output", "sublabel": "Canvas", "w": 240, "h": 110},
                 ],
                 "edges": [
                     {"from": "in", "to": "out", "label": "Compile", "accent": True},
@@ -816,10 +813,10 @@ class BoardSlotCliAndDirtyGuardTests(unittest.TestCase):
                 self.assertNotIn("OUT_OF_BOUNDS", issue_codes)
                 self.assertNotIn("TEXT_OUT_OF_BOUNDS", issue_codes)
 
-    def test_ranked_bar_cjk_labels_clear_verdict_rail_and_reject_narrow_box(self):
+    def test_ranked_bar_cjk_labels_stay_within_box_and_reject_narrow_box(self):
         with tempfile.TemporaryDirectory() as raw:
             base = Path(raw)
-            theme_css = TEMPLATES_DIR / "editorial-wireframe" / "tokens.css"
+            theme_css = THEMES_DIR / "editorial-wireframe" / "tokens.css"
 
             wide_spec = {
                 "slot_id": "cjk_ranked",
@@ -831,12 +828,6 @@ class BoardSlotCliAndDirtyGuardTests(unittest.TestCase):
                     {"label": "第三方达人横向测评与开箱", "value": 253, "highlight": True},
                     {"label": "品牌官方账号主动触达发布", "value": 2},
                 ],
-                "verdictRail": {
-                    "kicker": "KEY TAKEAWAY",
-                    "heroMetric": "253",
-                    "heroLabel": "高互动测评集中区",
-                    "points": [{"heading": "样本覆盖", "detail": "主流量集中于非官方渠道"}],
-                },
             }
             wide_json = base / "wide_chart.json"
             wide_json.write_text(json.dumps(wide_spec, ensure_ascii=False), encoding="utf-8")
@@ -849,24 +840,16 @@ class BoardSlotCliAndDirtyGuardTests(unittest.TestCase):
             self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
 
             root = ET.fromstring(wide_out.read_text(encoding="utf-8"))
+            self.assertEqual(root.get("data-slot-export"), "native")
             vega_group = next((el for el in root if el.get("data-vega-size")), None)
-            rail_group = next((el for el in root if el.get("data-chart-rail") == "true"), None)
             self.assertIsNotNone(vega_group)
-            self.assertIsNotNone(rail_group)
             vw, _ = [float(v) for v in vega_group.get("data-vega-size").split("x")]
             tx_m = re.match(r"translate\(([-+\d.]+),\s*([-+\d.]+)\)", vega_group.get("transform") or "")
             self.assertIsNotNone(tx_m)
             tx = float(tx_m.group(1))
-            rail_rect = rail_group.find("rect")
-            self.assertIsNotNone(rail_rect)
-            rx = float(rail_rect.get("x"))
-            rw = float(rail_rect.get("width"))
-            self.assertGreaterEqual(rx, tx + vw + 28 - 1.0)
-            self.assertLessEqual(rx + rw, 1920 - round(1920 * 0.05))
-            for rect_el in rail_group.findall(".//rect"):
-                self.assertGreater(float(rect_el.get("height", "0")), 12.0)
-                self.assertGreater(float(rect_el.get("width", "0")), 12.0)
-            self.assertNotIn("rail_clip_", wide_out.read_text(encoding="utf-8"))
+            self.assertEqual(tx, 96.0)
+            self.assertLessEqual(tx + vw, 96.0 + 1080.0 + 40.0)
+            self.assertNotIn("data-chart-rail", wide_out.read_text(encoding="utf-8"))
 
             narrow_spec = dict(wide_spec, slot_id="narrow_chart", box={"x": 96, "y": 260, "width": 220, "height": 560})
             narrow_json = base / "narrow_chart.json"
@@ -965,7 +948,7 @@ class BoardSlotCliAndDirtyGuardTests(unittest.TestCase):
             ]
 
             for theme_id in ("editorial-wireframe", "soft-bento", "dark-cockpit"):
-                theme_css = TEMPLATES_DIR / theme_id / "tokens.css"
+                theme_css = THEMES_DIR / theme_id / "tokens.css"
                 for idx, (sid, spec) in enumerate(specs):
                     spec_path = base / f"{sid}.json"
                     spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
@@ -999,7 +982,7 @@ class BoardSlotCliAndDirtyGuardTests(unittest.TestCase):
             # Inject quadrant + stacked_abs + grouped_cmp into slide and verify board.py check passes cleanly
             for sid, spec in (specs[0], specs[2], specs[3]):
                 spec_path = base / f"{sid}.json"
-                self.assertEqual(_run_board("template", "apply", str(proj), "--template-id", "editorial-wireframe").returncode, 0)
+                self.assertEqual(_run_board("theme", "apply", str(proj), "--theme-id", "editorial-wireframe").returncode, 0)
                 p1 = proj / "slides" / "p01.svg"
                 p1.write_text(
                     '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
@@ -1035,7 +1018,7 @@ class BoardSlotCliAndDirtyGuardTests(unittest.TestCase):
             skew_out = base / "quad_median.svg"
             skew_path.write_text(json.dumps(skew_spec, ensure_ascii=False), encoding="utf-8")
             skew_proc = subprocess.run(
-                [NODE_BIN, str(CHART_BUNDLE), "--spec", str(skew_path), "--theme", str(TEMPLATES_DIR / "editorial-wireframe" / "tokens.css"), "--out", str(skew_out)],
+                [NODE_BIN, str(CHART_BUNDLE), "--spec", str(skew_path), "--theme", str(THEMES_DIR / "editorial-wireframe" / "tokens.css"), "--out", str(skew_out)],
                 capture_output=True,
                 text=True,
             )
@@ -1063,7 +1046,7 @@ class CjkBalancedWrappingAndBareTextProtectionTests(unittest.TestCase):
             base = Path(raw)
             proj = base / "cjk-board"
             self.assertEqual(_run_board("init", str(proj), "--title", "CJK Slot Wrapping").returncode, 0)
-            self.assertEqual(_run_board("template", "apply", str(proj), "--template-id", "editorial-wireframe").returncode, 0)
+            self.assertEqual(_run_board("theme", "apply", str(proj), "--theme-id", "editorial-wireframe").returncode, 0)
 
             manual_text_str = "处理罗永浩危机的三个步骤：创作者手工排布并受保护的裸文本节点保持单行原样"
             p1 = proj / "slides" / "p01.svg"
@@ -1114,7 +1097,7 @@ class CjkBalancedWrappingAndBareTextProtectionTests(unittest.TestCase):
             diag_res = _run_board("slot", "diagram", "--project", str(proj), "--spec", str(diag_path), "--page", "p01")
             self.assertEqual(diag_res.returncode, 0, diag_res.stdout + diag_res.stderr)
 
-            # 2) Chart slot (grouped-bar + verdictRail) with long Chinese category labels and verdictRail prose
+            # 2) Chart slot (grouped-bar) with long Chinese category labels
             chart_spec = {
                 "slot_id": "cjk_chart_01",
                 "engine": "chart",
@@ -1128,17 +1111,6 @@ class CjkBalancedWrappingAndBareTextProtectionTests(unittest.TestCase):
                     {"category": "高声量低转化渠道的预算重分配", "series": "官方旗舰店", "value": 18},
                     {"category": "高声量低转化渠道的预算重分配", "series": "垂类直播间", "value": 29},
                 ],
-                "verdictRail": {
-                    "kicker": "VERDICT",
-                    "heroMetric": "+19pp",
-                    "heroLabel": "处理罗永浩危机的三个步骤带来次月复购率显著跃升",
-                    "points": [
-                        {
-                            "heading": "高声量低转化渠道的预算重分配策略",
-                            "detail": "品牌官方旗舰店与达人直播间的复购率在第一季度形成清晰剪刀差（p=0.0001）。",
-                        }
-                    ],
-                },
             }
             chart_path = base / "cjk_chart.json"
             chart_path.write_text(json.dumps(chart_spec, ensure_ascii=False), encoding="utf-8")
@@ -1146,7 +1118,7 @@ class CjkBalancedWrappingAndBareTextProtectionTests(unittest.TestCase):
             self.assertEqual(chart_res.returncode, 0, chart_res.stdout + chart_res.stderr)
 
             # Reskin across theme to ensure slot recompile also preserves bare <text> untouched
-            self.assertEqual(_run_board("template", "apply", str(proj), "--template-id", "soft-bento").returncode, 0)
+            self.assertEqual(_run_board("theme", "apply", str(proj), "--theme-id", "soft-bento").returncode, 0)
 
             slide_xml = p1.read_text(encoding="utf-8")
             slide_root = ET.fromstring(slide_xml)
@@ -1171,17 +1143,9 @@ class CjkBalancedWrappingAndBareTextProtectionTests(unittest.TestCase):
             for ln in n1_tspans[1:]:
                 self.assertNotRegex(ln, r"^[的了与及，。、；：！？）》】」”%]")
 
-            # Inside chart slot: x-axis category label & verdictRail prose MUST wrap into >=2 balanced <tspan> lines obeying Kinsoku
+            # Inside chart slot: x-axis category label MUST wrap into >=2 balanced <tspan> lines obeying Kinsoku
             chart_g = next(el for el in slide_root.iter() if el.get("data-slot-id") == "cjk_chart_01")
             chart_texts = [el for el in chart_g.iter() if el.tag.split("}")[-1] == "text"]
-            rail_detail_el = next(
-                el for el in chart_texts
-                if "剪刀差" in "".join(el.itertext())
-            )
-            rail_tspans = [c.text or "" for c in rail_detail_el if c.tag.split("}")[-1] == "tspan"]
-            self.assertGreaterEqual(len(rail_tspans), 2, "Expected long verdictRail detail to wrap into balanced <tspan> lines")
-            for ln in rail_tspans[1:]:
-                self.assertNotRegex(ln, r"^[的了与及，。、；：！？）》】」”%]")
 
             cat_axis_el = next(
                 el for el in chart_texts
@@ -1190,6 +1154,628 @@ class CjkBalancedWrappingAndBareTextProtectionTests(unittest.TestCase):
             cat_tspans = [c.text or "" for c in cat_axis_el if c.tag.split("}")[-1] == "tspan"]
             self.assertGreaterEqual(len(cat_tspans), 2, "Expected long grouped-bar x-axis category label to wrap into balanced <tspan> lines")
             self.assertTrue(any("危机" in ln for ln in cat_tspans), f"Chart category axis must not split '危机': {cat_tspans}")
+            for ln in cat_tspans[1:]:
+                self.assertNotRegex(ln, r"^[的了与及，。、；：！？）》】」”%]")
+
+
+class TokenDrivenSlotsAndContractTests(unittest.TestCase):
+    def test_declarative_tokens_drive_custom_theme_soft_bento_borderless_and_density_default(self):
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            custom_css = base / "editorial-flat.tokens.css"
+            custom_css.write_text(
+                ":root {\n"
+                "  --theme-name: editorial-flat;\n"
+                "  --theme-label: 扁平编辑;\n"
+                "  --surface-mode: editorial-flat;\n"
+                "  --density-default: 讲;\n"
+                "  --radius: 4px;\n"
+                "  --stroke-width: 1px;\n"
+                "  --bar-radius: 9px;\n"
+                "  --grid-opacity: 0.25;\n"
+                "  --node-radius: 22px;\n"
+                "  --node-stroke-width: 2.5px;\n"
+                "  --quadrant-tint-opacity: 0.35;\n"
+                "  --bg: #FAF9F6;\n"
+                "  --surface: #FFFFFF;\n"
+                "  --surface-muted: #EFECE6;\n"
+                "  --ink: #1A1A1A;\n"
+                "  --ink-2: #4E4E4E;\n"
+                "  --ink-3: #767676;\n"
+                "  --line: #2F2F2F;\n"
+                "  --line-soft: #D0CEC7;\n"
+                "  --accent: #0F766E;\n"
+                "  --accent-ink: #FFFFFF;\n"
+                "  --hub-bg: #1A1A1A;\n"
+                "  --hub-ink: #FFFFFF;\n"
+                "  --hub-sub: #D4D4D4;\n"
+                "  --font-sans: 'Noto Sans SC', 'PingFang SC', sans-serif;\n"
+                "  --font-num: 'Inter', 'Helvetica Neue', sans-serif;\n"
+                "  --size-h1: 42px;\n"
+                "  --size-h2: 24px;\n"
+                "  --size-body: 16px;\n"
+                "  --size-caption: 14px;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # 1) Diagram honors --node-radius and --node-stroke-width from custom tokens.css
+            diag_spec = {
+                "slot_id": "custom_diag",
+                "engine": "diagram",
+                "mode": "anchored",
+                "nodes": [
+                    {"id": "n1", "role": "node", "shape": "rect", "cx": 420, "cy": 420, "w": 260, "h": 110, "label": "Node A"},
+                    {"id": "n2", "role": "hub", "shape": "rect", "cx": 820, "cy": 420, "w": 260, "h": 110, "label": "Hub B"},
+                ],
+                "edges": [{"from": "n1", "to": "n2"}],
+            }
+            diag_path = base / "custom_diag.json"
+            diag_path.write_text(json.dumps(diag_spec, ensure_ascii=False), encoding="utf-8")
+            diag_out = base / "custom_diag.svg"
+            proc = subprocess.run(
+                [NODE_BIN, str(DIAGRAM_BUNDLE), "--spec", str(diag_path), "--theme", str(custom_css), "--out", str(diag_out)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            diag_root = ET.fromstring(diag_out.read_text(encoding="utf-8"))
+            rects = [el for el in diag_root.iter() if el.tag.split("}")[-1] == "rect"]
+            self.assertEqual(float(rects[0].get("rx")), 22.0)
+            self.assertEqual(float(rects[0].get("stroke-width")), 2.5)
+            self.assertEqual(float(rects[1].get("rx")), 22.0)
+
+            # 2) soft-bento (--stroke-width: 0px) renders standard node genuinely borderless (stroke="none")
+            bento_out = base / "bento_borderless.svg"
+            proc_bento = subprocess.run(
+                [
+                    NODE_BIN,
+                    str(DIAGRAM_BUNDLE),
+                    "--spec",
+                    str(diag_path),
+                    "--theme",
+                    str(THEMES_DIR / "soft-bento" / "tokens.css"),
+                    "--out",
+                    str(bento_out),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_bento.returncode, 0, proc_bento.stdout + proc_bento.stderr)
+            bento_root = ET.fromstring(bento_out.read_text(encoding="utf-8"))
+            bento_rects = [el for el in bento_root.iter() if el.tag.split("}")[-1] == "rect"]
+            self.assertEqual(bento_rects[0].get("stroke"), "none")
+            self.assertIsNone(bento_rects[0].get("stroke-width"))
+            self.assertEqual(float(bento_rects[0].get("rx")), 18.0)
+
+            # 3) Chart honors --grid-opacity and --quadrant-tint-opacity from custom tokens.css
+            quad_spec = {
+                "slot_id": "custom_quad",
+                "engine": "chart",
+                "kind": "quadrant",
+                "box": {"x": 96, "y": 240, "width": 1000, "height": 600},
+                "data": [
+                    {"label": "Alpha", "x": 20, "y": 30},
+                    {"label": "Beta", "x": 80, "y": 85, "highlight": True},
+                ],
+            }
+            quad_path = base / "custom_quad.json"
+            quad_path.write_text(json.dumps(quad_spec, ensure_ascii=False), encoding="utf-8")
+            quad_out = base / "custom_quad.svg"
+            proc_q = subprocess.run(
+                [NODE_BIN, str(CHART_BUNDLE), "--spec", str(quad_path), "--theme", str(custom_css), "--out", str(quad_out)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_q.returncode, 0, proc_q.stdout + proc_q.stderr)
+            q_root = ET.fromstring(quad_out.read_text(encoding="utf-8"))
+            tint_els = [el for el in q_root.iter() if el.get("fill") == "var(--surface-muted)"]
+            self.assertEqual(len(tint_els), 1)
+            self.assertAlmostEqual(float(tint_els[0].get("opacity", "1")), 0.35, places=2)
+            grid_lines = [
+                el for el in q_root.iter()
+                if el.tag.split("}")[-1] == "line" and el.get("stroke") == "var(--line-soft)" and el.get("stroke-opacity")
+            ]
+            self.assertTrue(grid_lines, "Expected grid lines with stroke-opacity from --grid-opacity")
+            self.assertTrue(all(abs(float(el.get("stroke-opacity")) - 0.25) < 0.01 for el in grid_lines))
+
+            # 4) --bar-radius=9px produces rounded bar corner curves (radius 9) vs --bar-radius=0px square bars
+            bar_spec = {
+                "slot_id": "custom_bar",
+                "engine": "chart",
+                "kind": "ranked-bar",
+                "box": {"x": 96, "y": 240, "width": 1000, "height": 520},
+                "data": [
+                    {"label": "Item A", "value": 80, "highlight": True},
+                    {"label": "Item B", "value": 45},
+                ],
+            }
+            bar_path = base / "custom_bar.json"
+            bar_path.write_text(json.dumps(bar_spec, ensure_ascii=False), encoding="utf-8")
+            bar_round_out = base / "bar_round.svg"
+            proc_br = subprocess.run(
+                [NODE_BIN, str(CHART_BUNDLE), "--spec", str(bar_path), "--theme", str(custom_css), "--out", str(bar_round_out)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_br.returncode, 0, proc_br.stdout + proc_br.stderr)
+            bar_round_txt = bar_round_out.read_text(encoding="utf-8")
+            # Vega encodes cornerRadiusEnd=9 via cubic Bezier corner from (x-9, 0) to (x, 9)
+            self.assertRegex(bar_round_txt, r"L599,0C[^L]+,608,9L")
+
+            zero_bar_css = base / "zero-bar.tokens.css"
+            zero_bar_css.write_text(
+                custom_css.read_text(encoding="utf-8").replace("--bar-radius: 9px;", "--bar-radius: 0px;"),
+                encoding="utf-8",
+            )
+            bar_sq_out = base / "bar_square.svg"
+            proc_bsq = subprocess.run(
+                [NODE_BIN, str(CHART_BUNDLE), "--spec", str(bar_path), "--theme", str(zero_bar_css), "--out", str(bar_sq_out)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_bsq.returncode, 0, proc_bsq.stdout + proc_bsq.stderr)
+            self.assertNotIn("<clipPath", bar_sq_out.read_text(encoding="utf-8"))
+
+            # 5) --density-default: 讲 enforces 14px readability floor automatically via BOTH direct bundle AND board.py slot CLI
+            floor13_bar = dict(bar_spec, slot_id="floor13_bar", tickFontSize=13)
+            floor13_path = base / "floor13_bar.json"
+            floor13_path.write_text(json.dumps(floor13_bar, ensure_ascii=False), encoding="utf-8")
+
+            # Passes under editorial-wireframe (--density-default: 读 -> floor 12)
+            proc_read = subprocess.run(
+                [NODE_BIN, str(CHART_BUNDLE), "--spec", str(floor13_path), "--theme", str(THEMES_DIR / "editorial-wireframe" / "tokens.css")],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_read.returncode, 0, proc_read.stderr)
+
+            # Fails under dark-cockpit (--density-default: 讲 -> floor 14) WITHOUT --density flag!
+            proc_dark = subprocess.run(
+                [NODE_BIN, str(CHART_BUNDLE), "--spec", str(floor13_path), "--theme", str(THEMES_DIR / "dark-cockpit" / "tokens.css")],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc_dark.returncode, 0, "dark-cockpit --density-default: 讲 must enforce floor 14")
+            self.assertEqual(json.loads(proc_dark.stderr.strip().splitlines()[-1])["floor"], 14)
+
+            # Also enforced through board.py slot chart --theme dark-cockpit (when --mode is omitted)
+            cli_dark = _run_board("slot", "chart", "--spec", str(floor13_path), "--theme", "dark-cockpit")
+            self.assertNotEqual(cli_dark.returncode, 0, "board.py slot must honor theme --density-default: 讲")
+            self.assertEqual(json.loads(cli_dark.stdout)["floor"], 14)
+
+    def test_verdict_rail_is_hard_retired_and_charts_declare_native_export_within_box(self):
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            theme_css = THEMES_DIR / "soft-bento" / "tokens.css"
+
+            # 1) verdictRail fails loudly via both direct bundle and board.py slot chart
+            retired_spec = {
+                "slot_id": "retired_rail",
+                "engine": "chart",
+                "kind": "ranked-bar",
+                "box": {"x": 96, "y": 260, "width": 1080, "height": 560},
+                "data": [{"label": "A", "value": 80, "highlight": True}, {"label": "B", "value": 40}],
+                "verdictRail": {"kicker": "VERDICT", "heroMetric": "+50%", "heroLabel": "Removed"},
+            }
+            retired_path = base / "retired.json"
+            retired_path.write_text(json.dumps(retired_spec, ensure_ascii=False), encoding="utf-8")
+
+            proc_bad = subprocess.run(
+                [NODE_BIN, str(CHART_BUNDLE), "--spec", str(retired_path), "--theme", str(theme_css)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc_bad.returncode, 0, "verdictRail must fail loudly")
+            err_diag = json.loads(proc_bad.stderr.strip().splitlines()[-1])
+            self.assertEqual(err_diag["code"], "INVALID_SLOT_SPEC")
+            self.assertIn("verdictRail", err_diag["error"])
+            self.assertIn("SVG", err_diag["error"])
+
+            cli_bad = _run_board("slot", "chart", "--spec", str(retired_path), "--theme", "soft-bento")
+            self.assertNotEqual(cli_bad.returncode, 0, "board.py slot chart must reject verdictRail")
+            cli_diag = json.loads(cli_bad.stdout)
+            self.assertEqual(cli_diag["code"], "INVALID_SLOT_SPEC")
+            self.assertIn("verdictRail", cli_diag["error"])
+
+            # 2) Valid chart emits data-slot-export="native" and has no data-chart-rail outside box
+            clean_spec = dict(retired_spec, slot_id="clean_native_chart")
+            clean_spec.pop("verdictRail")
+            clean_path = base / "clean.json"
+            clean_path.write_text(json.dumps(clean_spec, ensure_ascii=False), encoding="utf-8")
+            proc_ok = subprocess.run(
+                [NODE_BIN, str(CHART_BUNDLE), "--spec", str(clean_path), "--theme", str(theme_css)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+            root = ET.fromstring(proc_ok.stdout)
+            self.assertEqual(root.get("data-slot-export"), "native")
+            self.assertNotIn("data-chart-rail", proc_ok.stdout)
+
+    def test_chart_canvas_scaled_default_box_cjk_line_rightpad_highlight_quadrant_order_and_strict_keys(self):
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            theme_css = THEMES_DIR / "soft-bento" / "tokens.css"
+
+            # 1) Omitting spec.box scales cleanly to portrait (1080x1920) canvas without overflowing right edge
+            portrait_bar = {
+                "slot_id": "portrait_default_box",
+                "engine": "chart",
+                "kind": "ranked-bar",
+                "unit": "%",
+                "data": [
+                    {"label": "线上渠道", "value": 74, "highlight": True},
+                    {"label": "线下渠道", "value": 42},
+                ],
+            }
+            pbar_path = base / "pbar.json"
+            pbar_path.write_text(json.dumps(portrait_bar, ensure_ascii=False), encoding="utf-8")
+            proj = base / "portrait-chart-proj"
+            self.assertEqual(_run_board("init", str(proj), "--title", "Portrait Chart", "--width", "1080", "--height", "1920").returncode, 0)
+            pbar_out = base / "pbar_out.svg"
+            res_pbar = _run_board("slot", "chart", "--project", str(proj), "--spec", str(pbar_path), "--out", str(pbar_out))
+            self.assertEqual(res_pbar.returncode, 0, res_pbar.stdout + res_pbar.stderr)
+            pbar_root = ET.fromstring(pbar_out.read_text(encoding="utf-8"))
+            vg = next(el for el in pbar_root if el.get("data-vega-size"))
+            tx_m = re.match(r"translate\(([-+\d.]+),\s*([-+\d.]+)\)", vg.get("transform") or "")
+            self.assertIsNotNone(tx_m)
+            tx = float(tx_m.group(1))
+            vw, _ = [float(v) for v in vg.get("data-vega-size").split("x")]
+            self.assertEqual(tx, 54.0, "Portrait default box x should be 5% of 1080 (54px)")
+            self.assertLessEqual(tx + vw, 1080.0, f"Chart overflowed portrait 1080 canvas: {tx} + {vw}")
+
+            # 2) Line chart with long Chinese series names reserves estimateTextPx-based rightPad and fits inside box.width
+            cjk_line = {
+                "slot_id": "cjk_line_pad",
+                "engine": "chart",
+                "kind": "line",
+                "box": {"x": 96, "y": 260, "width": 900, "height": 540},
+                "unit": "%",
+                "data": [
+                    {"x": 2023, "series": "传统线下经销商", "value": 42},
+                    {"x": 2024, "series": "传统线下经销商", "value": 38},
+                    {"x": 2023, "series": "品牌垂类直播间", "value": 18, "highlight": True},
+                    {"x": 2024, "series": "品牌垂类直播间", "value": 86},
+                ],
+            }
+            cline_path = base / "cjk_line.json"
+            cline_path.write_text(json.dumps(cjk_line, ensure_ascii=False), encoding="utf-8")
+            proc_cl = subprocess.run(
+                [NODE_BIN, str(CHART_BUNDLE), "--spec", str(cline_path), "--theme", str(theme_css)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_cl.returncode, 0, proc_cl.stderr)
+            cl_root = ET.fromstring(proc_cl.stdout)
+            cl_vg = next(el for el in cl_root if el.get("data-vega-size"))
+            cl_vw, _ = [float(v) for v in cl_vg.get("data-vega-size").split("x")]
+            self.assertLessEqual(cl_vw, 900.0, f"Line chart SVG width {cl_vw} exceeded box.width 900")
+            # Row-level highlight on first point of "品牌垂类直播间" focuses that entire series with var(--accent)
+            end_lbl = next(
+                el for el in cl_root.iter()
+                if el.tag.split("}")[-1] == "text" and "品牌垂类直播间" in "".join(el.itertext())
+            )
+            self.assertEqual(end_lbl.get("fill"), "var(--accent)")
+
+            # 3) Row-level highlight works consistently on stacked-bar and grouped-bar too (without top-level spec.highlight)
+            for kind in ("stacked-bar", "grouped-bar"):
+                row_hl_spec = {
+                    "slot_id": f"row_hl_{kind}",
+                    "engine": "chart",
+                    "kind": kind,
+                    "box": {"x": 96, "y": 240, "width": 1000, "height": 580},
+                    "data": [
+                        {"category": "Q1", "series": "核心直营", "value": 45, "highlight": True},
+                        {"category": "Q1", "series": "传统渠道", "value": 55},
+                        {"category": "Q2", "series": "核心直营", "value": 60},
+                        {"category": "Q2", "series": "传统渠道", "value": 40},
+                    ],
+                }
+                rp = base / f"{kind}_hl.json"
+                rp.write_text(json.dumps(row_hl_spec, ensure_ascii=False), encoding="utf-8")
+                proc_hl = subprocess.run(
+                    [NODE_BIN, str(CHART_BUNDLE), "--spec", str(rp), "--theme", str(theme_css)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc_hl.returncode, 0, proc_hl.stderr)
+                hl_root = ET.fromstring(proc_hl.stdout)
+                legend_g = next(el for el in hl_root if el.get("data-chart-legend") == "true")
+                legend_rects = [el for el in legend_g if el.tag.split("}")[-1] == "rect"]
+                # First series ("核心直营") had row-level highlight: True -> must get var(--accent) (not default last series)
+                self.assertEqual(legend_rects[0].get("fill"), "var(--accent)", f"{kind} ignored row-level highlight")
+                self.assertNotEqual(legend_rects[1].get("fill"), "var(--accent)")
+
+            # 4) quadrantLabels supports BOTH [tl, tr, bl, br] array AND {tl, tr, bl, br} object in visual reading order
+            def _quad_positions(q_labels):
+                qspec = {
+                    "slot_id": "quad_order",
+                    "engine": "chart",
+                    "kind": "quadrant",
+                    "box": {"x": 96, "y": 240, "width": 1000, "height": 600},
+                    "xMin": 0,
+                    "xMax": 100,
+                    "yMin": 0,
+                    "yMax": 100,
+                    "xMid": 50,
+                    "yMid": 50,
+                    "quadrantLabels": q_labels,
+                    "data": [{"label": "P1", "x": 70, "y": 75, "highlight": True}],
+                }
+                qp = base / "q_ord.json"
+                qp.write_text(json.dumps(qspec, ensure_ascii=False), encoding="utf-8")
+                proc_q = subprocess.run(
+                    [NODE_BIN, str(CHART_BUNDLE), "--spec", str(qp), "--theme", str(theme_css)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc_q.returncode, 0, proc_q.stderr)
+                qr = ET.fromstring(proc_q.stdout)
+                coords = {}
+                for el in qr.iter():
+                    if el.tag.split("}")[-1] == "text":
+                        txt = "".join(el.itertext()).strip()
+                        if txt in ("TL_LABEL", "TR_LABEL", "BL_LABEL", "BR_LABEL"):
+                            m = re.search(r"translate\(([-+\d.]+),([-+\d.]+)\)", el.get("transform") or "")
+                            self.assertIsNotNone(m, ET.tostring(el, encoding="unicode"))
+                            coords[txt] = (float(m.group(1)), float(m.group(2)))
+                return coords
+
+            for label_input in (
+                ["TL_LABEL", "TR_LABEL", "BL_LABEL", "BR_LABEL"],
+                {"tl": "TL_LABEL", "tr": "TR_LABEL", "bl": "BL_LABEL", "br": "BR_LABEL"},
+            ):
+                pos = _quad_positions(label_input)
+                self.assertEqual(set(pos.keys()), {"TL_LABEL", "TR_LABEL", "BL_LABEL", "BR_LABEL"})
+                self.assertLess(pos["TL_LABEL"][0], pos["TR_LABEL"][0], f"TL must be left of TR for {label_input}")
+                self.assertLess(pos["BL_LABEL"][0], pos["BR_LABEL"][0], f"BL must be left of BR for {label_input}")
+                self.assertLess(pos["TL_LABEL"][1], pos["BL_LABEL"][1], f"TL must be above BL for {label_input}")
+                self.assertLess(pos["TR_LABEL"][1], pos["BR_LABEL"][1], f"TR must be above BR for {label_input}")
+
+            # 5) Unknown or kind-unsupported keys fail loudly with INVALID_SLOT_SPEC and allowed key list
+            bad_chart_cases = [
+                # Unknown top-level key
+                {"kind": "ranked-bar", "bogusKey": 123, "data": [{"label": "A", "value": 10}]},
+                # Kind-unsupported key (quadrantLabels on ranked-bar)
+                {"kind": "ranked-bar", "quadrantLabels": ["a", "b", "c", "d"], "data": [{"label": "A", "value": 10}]},
+                # Kind-unsupported key (normalized on grouped-bar)
+                {"kind": "grouped-bar", "normalized": True, "data": [{"category": "Q1", "series": "S1", "value": 10}]},
+                # Unknown row key
+                {"kind": "ranked-bar", "data": [{"label": "A", "val": 10}]},
+                # Unknown quadrantLabels object key
+                {"kind": "quadrant", "quadrantLabels": {"topLeft": "X"}, "data": [{"label": "A", "x": 10, "y": 20}]},
+            ]
+            for idx, bad_spec in enumerate(bad_chart_cases):
+                bp = base / f"bad_chart_{idx}.json"
+                bp.write_text(json.dumps(bad_spec, ensure_ascii=False), encoding="utf-8")
+                proc_b = subprocess.run(
+                    [NODE_BIN, str(CHART_BUNDLE), "--spec", str(bp), "--theme", str(theme_css)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(proc_b.returncode, 0, f"Expected bad chart case #{idx} to fail loudly")
+                bdiag = json.loads(proc_b.stderr.strip().splitlines()[-1])
+                self.assertEqual(bdiag["code"], "INVALID_SLOT_SPEC", bdiag)
+                self.assertTrue(bdiag.get("allowed_keys"), f"Expected allowed_keys diagnostic in {bdiag}")
+
+    def test_diagram_two_axis_contract_no_bento_ellipse_mutation_unified_fonts_and_strict_keys(self):
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            bento_css = THEMES_DIR / "soft-bento" / "tokens.css"
+
+            # 1) All 4 roles x 4 shapes compile cleanly in soft-bento AND ellipse stays <ellipse> (zero silent mutation!)
+            two_axis_spec = {
+                "slot_id": "two_axis_demo",
+                "engine": "diagram",
+                "mode": "anchored",
+                "nodes": [
+                    {"id": "n_node", "role": "node", "shape": "ellipse", "cx": 300, "cy": 360, "w": 260, "h": 100, "label": "Standard"},
+                    {"id": "n_hub", "role": "hub", "shape": "circle", "cx": 660, "cy": 360, "w": 150, "h": 150, "label": "Hub"},
+                    {"id": "n_accent", "role": "accent", "shape": "pill", "cx": 1020, "cy": 360, "w": 240, "h": 96, "label": "Accent"},
+                    {"id": "n_muted", "role": "muted", "shape": "rect", "cx": 1380, "cy": 360, "w": 240, "h": 96, "label": "Muted"},
+                ],
+                "edges": [
+                    {"from": "n_node", "to": "n_hub", "label": "Feed"},
+                    {"from": "n_hub", "to": "n_accent", "label": "Focus", "accent": True},
+                    {"from": "n_accent", "to": "n_muted", "label": "Archive"},
+                ],
+            }
+            spec_p = base / "two_axis.json"
+            spec_p.write_text(json.dumps(two_axis_spec, ensure_ascii=False), encoding="utf-8")
+            proc = subprocess.run(
+                [NODE_BIN, str(DIAGRAM_BUNDLE), "--spec", str(spec_p), "--theme", str(bento_css)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            root = ET.fromstring(proc.stdout)
+            tags = [el.tag.split("}")[-1] for el in root.iter()]
+            self.assertIn("ellipse", tags, "soft-bento must NOT silently mutate ellipse to pill")
+            self.assertIn("circle", tags)
+            fills = {el.get("fill") for el in root.iter() if el.tag.split("}")[-1] in ("ellipse", "circle", "rect")}
+            self.assertTrue({"var(--surface)", "var(--hub-bg)", "var(--accent)", "var(--surface-muted)"}.issubset(fills))
+
+            # 2) Anchored and ELK (when scale >= 1, textScale === 1) emit identical default font sizes
+            anchored_font_spec = {
+                "slot_id": "font_anchored",
+                "mode": "anchored",
+                "nodes": [
+                    {"id": "a", "role": "hub", "cx": 360, "cy": 420, "w": 260, "h": 110, "label": "Hub Title", "sublabel": "Hub Sub"},
+                    {"id": "b", "role": "node", "cx": 860, "cy": 420, "w": 260, "h": 110, "label": "Node Title", "sublabel": "Node Sub"},
+                ],
+                "edges": [{"from": "a", "to": "b", "label": "Edge Label"}],
+            }
+            elk_font_spec = {
+                "slot_id": "font_elk",
+                "mode": "elk",
+                "box": {"x": 96, "y": 240, "width": 1728, "height": 700},
+                "nodes": [
+                    {"id": "a", "role": "hub", "w": 260, "h": 110, "label": "Hub Title", "sublabel": "Hub Sub"},
+                    {"id": "b", "role": "node", "w": 260, "h": 110, "label": "Node Title", "sublabel": "Node Sub"},
+                ],
+                "edges": [{"from": "a", "to": "b", "label": "Edge Label"}],
+            }
+            def _font_map(spec_obj, name):
+                p = base / f"{name}.json"
+                p.write_text(json.dumps(spec_obj, ensure_ascii=False), encoding="utf-8")
+                pr = subprocess.run(
+                    [NODE_BIN, str(DIAGRAM_BUNDLE), "--spec", str(p), "--theme", str(bento_css)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(pr.returncode, 0, pr.stderr)
+                r = ET.fromstring(pr.stdout)
+                return {
+                    "".join(el.itertext()).strip(): int(float(el.get("font-size")))
+                    for el in r.iter()
+                    if el.tag.split("}")[-1] == "text"
+                }
+
+            self.assertEqual(
+                _font_map(anchored_font_spec, "f_anc"),
+                _font_map(elk_font_spec, "f_elk"),
+                "anchored and elk base font defaults must be unified",
+            )
+
+            # 3) Unknown, retired, and mode-unsupported diagram keys fail loudly with INVALID_SLOT_SPEC
+            bad_diagram_cases = [
+                # Retired roles: apex, callout, pill, base
+                {"mode": "anchored", "nodes": [{"id": "a", "role": "apex", "cx": 400, "cy": 400, "w": 200, "h": 90, "label": "X"}]},
+                {"mode": "anchored", "nodes": [{"id": "a", "role": "callout", "cx": 400, "cy": 400, "w": 200, "h": 90, "label": "X"}]},
+                {"mode": "anchored", "nodes": [{"id": "a", "role": "pill", "cx": 400, "cy": 400, "w": 200, "h": 90, "label": "X"}]},
+                # Retired ad-hoc style keys: tone, surface, border, allowBentoCard, fill
+                {"mode": "anchored", "nodes": [{"id": "a", "tone": "accent-solid", "cx": 400, "cy": 400, "w": 200, "h": 90, "label": "X"}]},
+                {"mode": "anchored", "nodes": [{"id": "a", "surface": "muted", "cx": 400, "cy": 400, "w": 200, "h": 90, "label": "X"}]},
+                {"mode": "anchored", "nodes": [{"id": "a", "allowBentoCard": False, "cx": 400, "cy": 400, "w": 200, "h": 90, "label": "X"}]},
+                {"mode": "anchored", "nodes": [{"id": "a", "border": False, "cx": 400, "cy": 400, "w": 200, "h": 90, "label": "X"}]},
+                # Unknown shape
+                {"mode": "anchored", "nodes": [{"id": "a", "shape": "hexagon", "cx": 400, "cy": 400, "w": 200, "h": 90, "label": "X"}]},
+                # Mode-unsupported in anchored: direction, box, maxTextWidth
+                {"mode": "anchored", "direction": "RIGHT", "nodes": [{"id": "a", "cx": 400, "cy": 400, "w": 200, "h": 90, "label": "X"}]},
+                {"mode": "anchored", "box": {"x": 0, "y": 0, "width": 500, "height": 500}, "nodes": [{"id": "a", "cx": 400, "cy": 400, "w": 200, "h": 90, "label": "X"}]},
+                # Mode-unsupported in elk: annotations, cx/cy on node, curve/bidirectional on edge
+                {"mode": "elk", "annotations": [{"text": "Hi", "x": 100, "y": 100}], "nodes": [{"id": "a", "label": "X"}]},
+                {"mode": "elk", "nodes": [{"id": "a", "cx": 400, "cy": 400, "label": "X"}]},
+                {
+                    "mode": "elk",
+                    "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+                    "edges": [{"from": "a", "to": "b", "curve": {"offsetX": 40}}],
+                },
+                # Unknown top-level key
+                {"mode": "elk", "mysteryFlag": True, "nodes": [{"id": "a", "label": "A"}]},
+            ]
+            for idx, bad_spec in enumerate(bad_diagram_cases):
+                bp = base / f"bad_diag_{idx}.json"
+                bp.write_text(json.dumps(bad_spec, ensure_ascii=False), encoding="utf-8")
+                proc_b = subprocess.run(
+                    [NODE_BIN, str(DIAGRAM_BUNDLE), "--spec", str(bp), "--theme", str(bento_css)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(proc_b.returncode, 0, f"Expected bad diagram case #{idx} to fail loudly: {bad_spec}")
+                bdiag = json.loads(proc_b.stderr.strip().splitlines()[-1])
+                self.assertEqual(bdiag["code"], "INVALID_SLOT_SPEC", bdiag)
+
+    def test_project_slides_inherit_theme_density_default_and_adopt_on_instant_reskin(self):
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+
+            sub13_spec = base / "diag_sub13.json"
+            sub13_spec.write_text(
+                json.dumps(
+                    {
+                        "slot_id": "dens_diag",
+                        "engine": "diagram",
+                        "mode": "anchored",
+                        "nodes": [
+                            {"id": "a", "role": "hub", "cx": 480, "cy": 500, "w": 260, "h": 96, "label": "Core", "sublabel": "Sub", "subSize": 13},
+                            {"id": "b", "role": "node", "cx": 980, "cy": 500, "w": 260, "h": 96, "label": "Leaf"},
+                        ],
+                        "edges": [{"from": "a", "to": "b"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            sub15_spec = base / "diag_sub15.json"
+            sub15_spec.write_text(
+                json.dumps(
+                    {
+                        "slot_id": "dens_diag",
+                        "engine": "diagram",
+                        "mode": "anchored",
+                        "nodes": [
+                            {"id": "a", "role": "hub", "cx": 480, "cy": 500, "w": 260, "h": 96, "label": "Core", "sublabel": "Sub", "subSize": 15},
+                            {"id": "b", "role": "node", "cx": 980, "cy": 500, "w": 260, "h": 96, "label": "Leaf"},
+                        ],
+                        "edges": [{"from": "a", "to": "b"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 1) init --title WITHOUT --mode -> theme apply dark-cockpit -> slot diagram uses 讲 (14px floor) automatically
+            proj = base / "proj-inherit"
+            self.assertEqual(_run_board("init", str(proj), "--title", "Density Inherit").returncode, 0)
+            self.assertEqual(_run_board("theme", "apply", str(proj), "--theme-id", "dark-cockpit").returncode, 0)
+
+            res_13_dark = _run_board("slot", "diagram", "--project", str(proj), "--page", "p01", "--spec", str(sub13_spec))
+            self.assertNotEqual(res_13_dark.returncode, 0, f"Expected 13px subSize blocked by dark-cockpit 讲 floor: {res_13_dark.stdout}")
+            err_13 = json.loads(res_13_dark.stdout)
+            self.assertEqual(err_13["code"], "LAYOUT_ASPECT_MISMATCH", err_13)
+            self.assertEqual(err_13.get("floor"), 14, err_13)
+
+            res_15_dark = _run_board("slot", "diagram", "--project", str(proj), "--page", "p01", "--spec", str(sub15_spec))
+            self.assertEqual(res_15_dark.returncode, 0, res_15_dark.stdout + res_15_dark.stderr)
+            out_15_dark = json.loads(res_15_dark.stdout)
+            self.assertEqual(out_15_dark["mode"], "讲", out_15_dark)
+            mirror_p1 = json.loads((proj / "_internal" / "slots" / "p01" / "dens_diag.json").read_text(encoding="utf-8"))
+            self.assertIsNone(mirror_p1["mode"], "Slot mirror must not freeze inherited mode")
+
+            # add-page without --mode inherits dark-cockpit's 讲; add-page --mode 读 overrides it
+            p2_svg = proj / "slides" / "p02.svg"
+            p2_svg.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">'
+                '<rect x="0" y="0" width="1920" height="1080" fill="#0C0D11"/></svg>\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(_run_board("add-page", str(proj), "--page", "p02", "--title", "Page 2").returncode, 0)
+            res_p2_13 = _run_board("slot", "diagram", "--project", str(proj), "--page", "p02", "--spec", str(sub13_spec))
+            self.assertNotEqual(res_p2_13.returncode, 0, "add-page without --mode must inherit dark-cockpit 讲 floor")
+
+            p3_svg = proj / "slides" / "p03.svg"
+            p3_svg.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">'
+                '<rect x="0" y="0" width="1920" height="1080" fill="#0C0D11"/></svg>\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(_run_board("add-page", str(proj), "--page", "p03", "--title", "Page 3", "--mode", "读").returncode, 0)
+            res_p3_13 = _run_board("slot", "diagram", "--project", str(proj), "--page", "p03", "--spec", str(sub13_spec))
+            self.assertEqual(res_p3_13.returncode, 0, res_p3_13.stdout + res_p3_13.stderr)
+            self.assertEqual(json.loads(res_p3_13.stdout)["mode"], "读")
+
+            # 2) Switching theme back to editorial-wireframe updates slot density default to 读 cleanly
+            self.assertEqual(_run_board("theme", "apply", str(proj), "--theme-id", "editorial-wireframe").returncode, 0)
+            res_p1_after_wire = _run_board("slot", "diagram", "--project", str(proj), "--page", "p01", "--spec", str(sub13_spec))
+            self.assertEqual(res_p1_after_wire.returncode, 0, res_p1_after_wire.stdout + res_p1_after_wire.stderr)
+            self.assertEqual(json.loads(res_p1_after_wire.stdout)["mode"], "读")
+
+            # 3) Instant Reskin from editorial-wireframe (读) -> dark-cockpit (讲) dynamically adopts 讲 on mirrored slot
+            res_reskin_fail = _run_board("theme", "apply", str(proj), "--theme-id", "dark-cockpit")
+            self.assertNotEqual(
+                res_reskin_fail.returncode,
+                0,
+                "Instant Reskin to dark-cockpit must adopt --density-default: 讲 for mirrored slot (rejecting 13px subSize)",
+            )
+            self.assertEqual(json.loads(res_reskin_fail.stdout)["code"], "LAYOUT_ASPECT_MISMATCH")
+
+            # Passing explicit --mode 读 pins that slot's mirror to 读 so Instant Reskin to dark-cockpit succeeds
+            res_p1_explicit = _run_board("slot", "diagram", "--project", str(proj), "--page", "p01", "--mode", "读", "--spec", str(sub13_spec))
+            self.assertEqual(res_p1_explicit.returncode, 0, res_p1_explicit.stdout + res_p1_explicit.stderr)
+            mirror_explicit = json.loads((proj / "_internal" / "slots" / "p01" / "dens_diag.json").read_text(encoding="utf-8"))
+            self.assertEqual(mirror_explicit["mode"], "读")
+            res_reskin_ok = _run_board("theme", "apply", str(proj), "--theme-id", "dark-cockpit")
+            self.assertEqual(res_reskin_ok.returncode, 0, res_reskin_ok.stdout + res_reskin_ok.stderr)
 
 
 if __name__ == "__main__":

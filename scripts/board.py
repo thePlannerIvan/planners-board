@@ -18,12 +18,13 @@ from export_deck import export_deck
 from intake import init_project, sync_upstream
 from review_surface import open_review as review_open
 from slot_ops import compile_slot as slot_compile
-from template_extract import extract_template_visuals as template_extract
+from template_extract import extract_template_visuals as theme_extract
 from template_ops import (
-    apply_template as template_apply,
-    list_templates as template_list,
-    pack_template as template_pack,
-    verify_command as template_verify,
+    apply_theme as theme_apply,
+    audit_done as theme_audit_done,
+    list_themes as theme_list,
+    pack_theme as theme_pack,
+    verify_command as theme_verify,
 )
 
 
@@ -216,6 +217,7 @@ def _cmd_resolve(args):
             "task_id": args.task_id,
             "results": results,
             "note": args.note,
+            "audit_done": bool(args.audit_done),
         },
     )
 
@@ -229,7 +231,7 @@ def build_parser():
 
     p_init = sub.add_parser("init", help="Initialize a board project (N >= 1) from source or title")
     _add_project_args(p_init)
-    p_init.add_argument("--source", help="Source Markdown, by-page.md, page_content.json, DOCX, or image folder")
+    p_init.add_argument("--source", help="Source by-page.md, pages.json, or image folder")
     p_init.add_argument("--title", help="Quick single-page title when --source is omitted")
     p_init.add_argument("--width", type=int, default=1920, help="Canvas width in SVG pixels (default: 1920)")
     p_init.add_argument("--height", type=int, default=1080, help="Canvas height in SVG pixels (default: 1080)")
@@ -263,7 +265,7 @@ def build_parser():
     p_add.add_argument("--title", help="Page title")
     p_add.add_argument("--content", default="", help="Page copy text")
     p_add.add_argument("--notes", default="", help="Speaker notes")
-    p_add.add_argument("--mode", choices=("讲", "读"), default="读", help="Slide density mode")
+    p_add.add_argument("--mode", choices=("讲", "读"), default=None, help="Slide density mode (defaults to active theme --density-default)")
     p_add.add_argument("--source-assets", nargs="*", default=[], help="Referenced source asset IDs")
     p_add.add_argument("--copy-confirmed", action="store_true", help="Lock baseline copy with Text Guard")
     p_add.add_argument("--before", "--before-page-key", dest="before_page_key", help="Insert before existing page")
@@ -317,37 +319,39 @@ def build_parser():
     _add_project_args(p_res)
     p_res.add_argument("--task-id", required=True, help="Pending feedback task ID")
     p_res.add_argument("--note", required=True, help="Resolution summary note")
-    p_res.add_argument("--results", help="JSON mapping {page_key: revision}")
-    p_res.add_argument("--result", action="append", default=[], help="Page result mapping page_key=revision")
+    p_res.add_argument("--results", help="Optional JSON mapping {page_key: revision} (missing task pages default to head)")
+    p_res.add_argument("--result", action="append", default=[], help="Optional page result mapping page_key=revision (missing task pages default to head)")
+    p_res.add_argument("--audit-done", action="store_true", help="Explicitly clear pending Deferred Visual Audit after inspecting reskinned pages")
     p_res.add_argument("--operation-id", help="Idempotent operation ID")
     p_res.set_defaults(handler=_cmd_resolve)
 
-    p_tpl = sub.add_parser("template", help="Manage Surface Grammar themes, extraction, and golden layouts")
-    tpl_sub = p_tpl.add_subparsers(dest="template_cmd", required=True)
+    p_theme = sub.add_parser("theme", help="Manage Surface Grammar themes, extraction, verification, and reskin audit")
+    theme_sub = p_theme.add_subparsers(dest="theme_cmd", required=True)
 
-    p_tpl_list = tpl_sub.add_parser("list", help="List built-in or library Surface Grammar template packs")
-    p_tpl_list.add_argument("--library-dir", help="Override template library directory")
-    p_tpl_list.set_defaults(handler=lambda args: template_list(library_dir=args.library_dir))
+    p_theme_list = theme_sub.add_parser("list", help="List Surface Grammar themes and shared Golden Layouts")
+    p_theme_list.add_argument("--library-dir", help="Override themes directory")
+    p_theme_list.add_argument("--layouts-dir", help="Override shared layouts directory")
+    p_theme_list.set_defaults(handler=lambda args: theme_list(library_dir=args.library_dir, layouts_dir=args.layouts_dir))
 
-    p_tpl_apply = tpl_sub.add_parser("apply", help="Validate and apply a template pack into a project")
-    _add_project_args(p_tpl_apply)
-    p_tpl_apply.add_argument("--template-id", required=True, help="Template ID to apply")
-    p_tpl_apply.add_argument("--library-dir", help="Override template library directory")
-    p_tpl_apply.set_defaults(
-        handler=lambda args: template_apply(
+    p_theme_apply = theme_sub.add_parser("apply", help="Validate and apply a Surface Grammar theme into a project")
+    _add_project_args(p_theme_apply)
+    p_theme_apply.add_argument("--theme-id", dest="theme_id", required=True, help="Theme ID to apply")
+    p_theme_apply.add_argument("--library-dir", help="Override themes directory")
+    p_theme_apply.set_defaults(
+        handler=lambda args: theme_apply(
             _resolve_project(args),
-            args.template_id,
+            args.theme_id,
             library_dir=args.library_dir,
         )
     )
 
-    p_tpl_extract = tpl_sub.add_parser("extract", help="Extract contact_sheet.png and color/font facts from PPTX, PDF, or images")
-    p_tpl_extract.add_argument("source", help="Source PPTX, PDF, or image directory")
-    p_tpl_extract.add_argument("--project", "--root", dest="project", required=True, help="Target project directory")
-    p_tpl_extract.add_argument("--dpi", type=int, default=144, help="PDF/PPTX render DPI (default: 144)")
-    p_tpl_extract.add_argument("--max-pages", type=int, default=0, help="Optional page cap (0 = all)")
-    p_tpl_extract.set_defaults(
-        handler=lambda args: template_extract(
+    p_theme_extract = theme_sub.add_parser("extract", help="Extract contact_sheet.png and color/font facts from PPTX, PDF, or images")
+    p_theme_extract.add_argument("source", help="Source PPTX, PDF, or image directory")
+    p_theme_extract.add_argument("--project", "--root", dest="project", required=True, help="Target project directory")
+    p_theme_extract.add_argument("--dpi", type=int, default=144, help="PDF/PPTX render DPI (default: 144)")
+    p_theme_extract.add_argument("--max-pages", type=int, default=0, help="Optional page cap (0 = all)")
+    p_theme_extract.set_defaults(
+        handler=lambda args: theme_extract(
             args.source,
             args.project,
             dpi=args.dpi,
@@ -355,29 +359,41 @@ def build_parser():
         )
     )
 
-    p_tpl_pack = tpl_sub.add_parser("pack", help="Validate and pack an authored template folder into assets/templates/")
-    p_tpl_pack.add_argument("dir", help="Authored template directory")
-    p_tpl_pack.add_argument("--template-id", help="Target template ID (defaults to --theme-name or directory name)")
-    p_tpl_pack.add_argument("--replace", action="store_true", help="Overwrite an existing template pack")
-    p_tpl_pack.add_argument("--library-dir", help="Override template library directory")
-    p_tpl_pack.set_defaults(
-        handler=lambda args: template_pack(
+    p_theme_pack = theme_sub.add_parser("pack", help="Validate and pack a pure Surface Grammar theme into assets/themes/")
+    p_theme_pack.add_argument("dir", help="Authored theme directory containing tokens.css and SPEC.md")
+    p_theme_pack.add_argument("--theme-id", dest="theme_id", help="Target theme ID (defaults to --theme-name or directory name)")
+    p_theme_pack.add_argument("--replace", action="store_true", help="Overwrite an existing theme")
+    p_theme_pack.add_argument("--library-dir", help="Override themes directory")
+    p_theme_pack.set_defaults(
+        handler=lambda args: theme_pack(
             args.dir,
-            template_id=args.template_id,
+            theme_id=args.theme_id,
             replace=args.replace,
             library_dir=args.library_dir,
         )
     )
 
-    p_tpl_verify = tpl_sub.add_parser("verify", help="Verify Surface Grammar tokens, SPEC.md, layouts, and manifest hashes")
-    p_tpl_verify.add_argument("pack_dir", nargs="?", help="Optional pack directory or template ID (defaults to all built-in packs)")
-    p_tpl_verify.add_argument("--library-dir", help="Override template library directory")
-    p_tpl_verify.add_argument("--no-manifest", action="store_true", help="Skip manifest.json verification (pre-pack check)")
-    p_tpl_verify.set_defaults(
-        handler=lambda args: template_verify(
-            args.pack_dir,
+    p_theme_verify = theme_sub.add_parser("verify", help="Verify Surface Grammar themes, manifest hashes, and shared Golden Layouts")
+    p_theme_verify.add_argument("theme_dir", nargs="?", help="Optional theme directory or theme ID (defaults to all built-in themes + shared layouts)")
+    p_theme_verify.add_argument("--library-dir", help="Override themes directory")
+    p_theme_verify.add_argument("--layouts-dir", help="Override shared layouts directory")
+    p_theme_verify.add_argument("--no-manifest", action="store_true", help="Skip manifest.json verification (pre-pack check)")
+    p_theme_verify.set_defaults(
+        handler=lambda args: theme_verify(
+            args.theme_dir,
             library_dir=args.library_dir,
+            layouts_dir=args.layouts_dir,
             require_manifest=not args.no_manifest,
+        )
+    )
+
+    p_theme_audit_done = theme_sub.add_parser("audit-done", help="Explicitly clear pending Deferred Visual Audit after reskin inspection")
+    _add_project_args(p_theme_audit_done)
+    p_theme_audit_done.add_argument("--note", help="Optional visual audit completion note")
+    p_theme_audit_done.set_defaults(
+        handler=lambda args: theme_audit_done(
+            _resolve_project(args),
+            note=args.note,
         )
     )
 
@@ -457,6 +473,12 @@ def build_parser():
     p_wait.add_argument("--poll", type=float, default=150, help="Poll interval in milliseconds (default: 150)")
     p_wait.add_argument("--ttl", type=float, default=10000, help="Lease TTL in milliseconds (default: 10000)")
     p_wait.add_argument("--runtime", help="Optional runtime identifier (antigravity/local)")
+    p_wait.add_argument(
+        "--after",
+        action="append",
+        default=[],
+        help="Optional cursor filter ('now' to ignore pre-existing events, or already-seen task/snapshot ID)",
+    )
     def _wait_handler(args):
         env_sid = (os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip() or None
         return wait_for_board_event(
@@ -467,6 +489,7 @@ def build_parser():
             poll_ms=args.poll,
             ttl_ms=args.ttl,
             runtime=args.runtime or ("antigravity" if env_sid else "local"),
+            after=args.after or None,
         )
 
     p_wait.set_defaults(handler=_wait_handler)

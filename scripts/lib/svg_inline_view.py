@@ -8,12 +8,13 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from lib.canvas_frame import FRAME_H_INT, FRAME_W_INT  # noqa: E402
 from lib.common import sha256_file  # noqa: E402
 from lib.svg_style_inline import expand_for_inline  # noqa: E402
 
 XLINK_HREF = '{http://www.w3.org/1999/xlink}href'
 SVG_NS = 'http://www.w3.org/2000/svg'
-_URL_REF_RE = re.compile(r'url\(\s*#([^)\s]+)\s*\)')
+_URL_REF_RE = re.compile(r"""url\(\s*(['"]?)#([^)'"\s]+)\1\s*\)""", re.I)
 ET.register_namespace('', SVG_NS)
 ET.register_namespace('xlink', 'http://www.w3.org/1999/xlink')
 
@@ -33,7 +34,7 @@ def inline_svg_document(
     *,
     id_prefix,
     image_mode='project_rel',
-    fallback_size=(1920, 1080),
+    fallback_size=(FRAME_W_INT, FRAME_H_INT),
     page_key=None,
     set_review_attrs=True,
     set_explicit_size=False,
@@ -94,10 +95,13 @@ def inline_svg_document(
             for attr, val in list(node.attrib.items()):
                 if not isinstance(val, str):
                     continue
-                if 'url(#' in val:
+                if 'url(' in val.lower():
                     node.set(
                         attr,
-                        _URL_REF_RE.sub(lambda m: f'url(#{id_map.get(m.group(1), m.group(1))})', val),
+                        _URL_REF_RE.sub(
+                            lambda m: f'url(#{id_map[m.group(2)]})' if m.group(2) in id_map else m.group(0),
+                            val,
+                        ),
                     )
                 elif attr in ('href', XLINK_HREF) and val.startswith('#'):
                     ref_id = val[1:]
@@ -130,7 +134,7 @@ def prepare_inline_svg(root, key, page_record):
             root,
             id_prefix=f'rvsvg_{key}_',
             image_mode='project_rel',
-            fallback_size=(1920, 1080),
+            fallback_size=(FRAME_W_INT, FRAME_H_INT),
             page_key=key,
             set_review_attrs=True,
             set_explicit_size=False,

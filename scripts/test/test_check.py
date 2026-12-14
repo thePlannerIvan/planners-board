@@ -83,71 +83,39 @@ class CheckSvgGateTests(unittest.TestCase):
             self.assertEqual(report["summary"]["errors"], 0)
             self.assertEqual(report["summary"]["warnings"], 0)
 
-    def test_readability_floor_12_for_read_and_14_for_present(self):
+    def test_retired_python_geometry_and_aesthetic_heuristics_no_longer_emit_issues(self):
         from check_svg import validate_file
 
+        retired_codes = {
+            "LINE_CROSSES_TEXT",
+            "TEXT_OVERFLOWS_CONTAINER",
+            "TEXT_OVERLAP",
+            "OUTSIDE_SAFE_MARGIN",
+            "EMOJI_IN_SLIDE_TEXT",
+            "TEXT_BELOW_READABILITY_FLOOR",
+        }
         with tempfile.TemporaryDirectory() as raw:
-            svg = Path(raw) / "floor.svg"
+            svg = Path(raw) / "creative_ok.svg"
             svg.write_text(
                 '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
                 '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
-                '  <text x="80" y="120" font-size="13" font-family="PingFang SC" fill="#111111">13px Text</text>\n'
-                '  <text x="80" y="200" font-size="11" font-family="PingFang SC" fill="#111111">11px Text</text>\n'
-                '</svg>\n',
-                encoding="utf-8",
-            )
-            read_rep = validate_file(svg, page_mode="读")
-            read_floor = [i for i in read_rep["issues"] if i["code"] == "TEXT_BELOW_READABILITY_FLOOR"]
-            self.assertEqual(len(read_floor), 1, read_floor)
-            self.assertEqual(read_floor[0]["severity"], "error")
-
-            pres_rep = validate_file(svg, page_mode="讲")
-            pres_floor = [i for i in pres_rep["issues"] if i["code"] == "TEXT_BELOW_READABILITY_FLOOR"]
-            self.assertEqual(len(pres_floor), 2, pres_floor)
-
-    def test_line_crosses_text_underline_and_divider_but_allows_occluded_and_spaced(self):
-        from check_svg import validate_file
-
-        with tempfile.TemporaryDirectory() as raw:
-            svg = Path(raw) / "lines.svg"
-            svg.write_text(
-                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
-                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
-                '  <text id="t1" x="100" y="200" font-size="28" font-family="PingFang SC" fill="#111111">Underline Cut</text>\n'
+                '  <text id="edge_emoji" x="12" y="42" font-size="10" font-family="PingFang SC" fill="#111111">🎯 10px Edge Emoji</text>\n'
+                '  <text id="crossed" x="100" y="200" font-size="28" font-family="PingFang SC" fill="#111111">Underline Creative</text>\n'
                 '  <line x1="100" y1="204" x2="260" y2="204" stroke="#E11D48" stroke-width="2"/>\n'
-                '  <text id="t2" x="100" y="340" font-size="28" font-family="PingFang SC" fill="#111111">Thin Rect Cut</text>\n'
-                '  <rect x="100" y="343" width="140" height="4" fill="#E11D48"/>\n'
-                '  <text id="t3" x="100" y="480" font-size="28" font-family="PingFang SC" fill="#111111">Vertical Cut</text>\n'
-                '  <line x1="140" y1="440" x2="140" y2="520" stroke="#111111" stroke-width="2"/>\n'
-                '  <line x1="80" y1="640" x2="500" y2="640" stroke="#CBD5E1" stroke-width="2"/>\n'
-                '  <rect x="180" y="618" width="180" height="44" rx="22" fill="#FFFFFF"/>\n'
-                '  <text id="t4" x="270" y="647" text-anchor="middle" font-size="20" font-family="PingFang SC" fill="#111111">Occluded Badge</text>\n'
+                '  <line x1="140" y1="160" x2="140" y2="230" stroke="#111111" stroke-width="2"/>\n'
+                '  <rect x="100" y="280" width="140" height="40" rx="20" fill="#111111"/>\n'
+                '  <text id="tight_pill" x="170" y="306" text-anchor="middle" font-size="20" font-family="PingFang SC" fill="#FFFFFF">品牌战略核心词组测试</text>\n'
+                '  <text id="overlap_a" x="100" y="420" font-size="28" font-family="PingFang SC" fill="#111111">First Layer</text>\n'
+                '  <text id="overlap_b" x="120" y="428" font-size="28" font-family="PingFang SC" fill="#111111">Second Layer</text>\n'
                 '</svg>\n',
                 encoding="utf-8",
             )
-            rep = validate_file(svg)
-            cuts = [i for i in rep["issues"] if i["code"] == "LINE_CROSSES_TEXT"]
-            self.assertEqual([c["target"] for c in cuts], ["text_1", "text_2", "text_3"], cuts)
-            self.assertTrue(all(c["severity"] == "warning" for c in cuts))
-            self.assertEqual(rep["status"], "warning")
-
-    def test_mixed_cjk_ascii_parenthetical_text_clearance_has_no_false_line_cross(self):
-        from check_svg import validate_file
-
-        with tempfile.TemporaryDirectory() as raw:
-            svg = Path(raw) / "mixed.svg"
-            svg.write_text(
-                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
-                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
-                '  <text id="mixed" x="100" y="200" font-size="24" font-family="PingFang SC" fill="#111111">生活方式品牌（Lifestyle Brand）</text>\n'
-                '  <line x1="465" y1="160" x2="465" y2="230" stroke="#CBD5E1" stroke-width="2"/>\n'
-                '</svg>\n',
-                encoding="utf-8",
-            )
-            rep = validate_file(svg)
-            cuts = [i for i in rep["issues"] if i["code"] == "LINE_CROSSES_TEXT"]
-            self.assertEqual(cuts, [], cuts)
-            self.assertEqual(rep["status"], "pass")
+            for mode in ("读", "讲"):
+                rep = validate_file(svg, page_mode=mode)
+                codes = {i["code"] for i in rep["issues"]}
+                self.assertEqual(codes & retired_codes, set(), f"mode={mode}: {rep['issues']}")
+                self.assertEqual(rep["status"], "pass", f"mode={mode}: {rep['issues']}")
+                self.assertEqual(rep["summary"], {"errors": 0, "warnings": 0, "infos": 0})
 
     def test_linearized_wcag_contrast_blocks_all_low_contrast_hues_and_grades_large_text(self):
         from check_svg import validate_file
@@ -188,11 +156,18 @@ class CheckSvgGateTests(unittest.TestCase):
             contrast_issues = [i for i in rep["issues"] if i["code"] == "LOW_CONTRAST_TEXT"]
             self.assertTrue(all(i["severity"] == "error" for i in contrast_issues), contrast_issues)
             flagged_targets = {i["target"] for i in contrast_issues}
-            # text_1..5 (bad_yellow, bad_gray, bad_cyan, bad_pink, bad_dark_on_dark),
-            # text_7 (bad_gamma_body), text_11 (bad_semibold_19), text_12 (bad_large_28)
             self.assertEqual(
                 flagged_targets,
-                {"text_1", "text_2", "text_3", "text_4", "text_5", "text_7", "text_11", "text_12"},
+                {
+                    "bad_yellow",
+                    "bad_gray",
+                    "bad_cyan",
+                    "bad_pink",
+                    "bad_dark_on_dark",
+                    "bad_gamma_body",
+                    "bad_semibold_19",
+                    "bad_large_28",
+                },
                 contrast_issues,
             )
             self.assertEqual([i for i in rep["issues"] if i["code"] == "LOW_CONTRAST_YELLOW_ON_LIGHT"], [])
@@ -237,7 +212,11 @@ class CheckSvgGateTests(unittest.TestCase):
             )
             rep = validate_file(svg)
             contrast_targets = {i["target"] for i in rep["issues"] if i["code"] == "LOW_CONTRAST_TEXT"}
-            self.assertEqual(contrast_targets, {"text_1", "text_2", "text_5", "text_6", "text_7"}, rep["issues"])
+            self.assertEqual(
+                contrast_targets,
+                {"alpha_fail", "overlay_fail", "grad_right_fail", "named_fail", "hsl_fail"},
+                rep["issues"],
+            )
 
             # Template pack layout directory structure: pack/tokens.css + pack/layouts/sample.svg (no inline <style>)
             pack = root / "sample-pack"
@@ -266,63 +245,141 @@ class CheckSvgGateTests(unittest.TestCase):
             pack_contrast = [i for i in pack_rep["issues"] if i["code"] == "LOW_CONTRAST_TEXT"]
             self.assertEqual([i["target"] for i in pack_contrast], ["text_2"], pack_rep["issues"])
 
-    def test_decorative_watermarks_chrome_and_low_opacity_backdrops_exempted_without_excusing_titles_or_body(self):
+    def test_de_special_cased_wcag_contrast_exempts_only_declarative_roles_and_fixes_dark_mode_hero_numerals(self):
         from check_svg import validate_file
 
         with tempfile.TemporaryDirectory() as raw:
-            svg = Path(raw) / "exemptions.svg"
+            root = Path(raw)
+
+            # 1) Light canvas: NO personal watermark exemptions, NO 0.22/0.92 band hacks, NO rgb>=216 bright-large-text hacks,
+            #    NO English _PRIMARY_COPY_IDS allowlist. ONLY data-role="chrome" | "axis-tick" | "decorative" are exempt.
+            light_svg = root / "light_clean.svg"
+            light_svg.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <text data-workbench-id="wb_cn_title" id="主标题" x="96" y="130" font-size="44" font-weight="700" opacity="0.20" font-family="PingFang SC" fill="#111827">任意中文ID低透明标题</text>\n'
+                '  <text id="faded_midband" x="96" y="540" font-size="64" opacity="0.15" font-family="Inter" fill="#111827">MIDBAND</text>\n'
+                '  <text id="bright_large_on_white" x="1200" y="520" font-size="120" font-weight="800" font-family="Inter" fill="#F1F5F9">02</text>\n'
+                '  <text id="fg_over_bright" x="1210" y="490" font-size="32" font-weight="700" font-family="PingFang SC" fill="#0F172A">前景核心主张</text>\n'
+                '  <text id="untagged_author_wm" x="96" y="1036" font-size="13" font-family="PingFang SC" fill="#CBD5E1">阿祖不看 TVC · demyth.info</text>\n'
+                '  <text id="untagged_url_wm" x="500" y="1036" font-size="13" font-family="Inter" fill="#CBD5E1">https://demyth.info</text>\n'
+                '  <text id="chrome_page" data-role="chrome" x="1824" y="1032" text-anchor="end" font-size="14" font-family="Inter" fill="#9CA3AF">01 / 08</text>\n'
+                '  <text id="tick_direct" data-role="axis-tick" x="160" y="880" font-size="14" font-family="Inter" fill="#CBD5E1">0%</text>\n'
+                '  <g data-role="axis-tick"><text id="tick_inherited" x="260" y="880" font-size="14" font-family="Inter" fill="#CBD5E1">100%</text></g>\n'
+                '  <text id="explicit_decor" data-role="decorative" x="96" y="720" font-size="140" font-weight="800" opacity="0.12" font-family="Inter" fill="#111827">01</text>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rep_light = validate_file(light_svg)
+            contrast_issues = [i for i in rep_light["issues"] if i["code"] == "LOW_CONTRAST_TEXT"]
+            self.assertTrue(all(i["severity"] == "error" for i in contrast_issues), contrast_issues)
+            self.assertEqual(
+                {i["target"] for i in contrast_issues},
+                {"wb_cn_title", "faded_midband", "bright_large_on_white", "untagged_author_wm", "untagged_url_wm"},
+                contrast_issues,
+            )
+
+            # 2) Dark-mode hero slide: 120px white (#FFFFFF) KPI numeral on dark background passes cleanly,
+            #    while dim 120px gray (#1F2937) numeral on dark background fails contrast (no watermark misclassification).
+            dark_svg = root / "dark_hero.svg"
+            dark_svg.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#0C0D11"/>\n'
+                '  <text id="hero_kpi_white" x="120" y="420" font-size="120" font-weight="800" font-family="Inter" fill="#FFFFFF">94.8%</text>\n'
+                '  <text id="hero_kpi_dim" x="120" y="640" font-size="120" font-weight="800" font-family="Inter" fill="#1F2937">12.0%</text>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rep_dark = validate_file(dark_svg)
+            dark_contrast = [i for i in rep_dark["issues"] if i["code"] == "LOW_CONTRAST_TEXT"]
+            self.assertEqual([i["target"] for i in dark_contrast], ["hero_kpi_dim"], rep_dark["issues"])
+
+    def test_text_over_earlier_image_downgrades_contrast_to_warning_while_later_or_occluded_image_stays_error(self):
+        from check_svg import validate_file
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / "dark_photo.png").write_bytes(_png_bytes(400, 200, (0x10, 0x12, 0x18)))
+
+            # 1) White title directly over earlier-z-order <image> + white subtitle over <image> + semi-transparent scrim
+            #    -> both downgrade to non-blocking warning noting image backdrop & Visual QA; overall errors == 0!
+            photo_hero = root / "photo_hero.svg"
+            photo_hero.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <image id="hero_bg" x="80" y="100" width="1200" height="600" preserveAspectRatio="xMidYMid slice" href="dark_photo.png"/>\n'
+                '  <text data-workbench-id="wb_photo_title" id="photo_title" x="140" y="260" font-size="48" font-weight="700" font-family="PingFang SC" fill="#FFFFFF">Photo Hero Headline</text>\n'
+                '  <rect x="80" y="420" width="1200" height="280" fill="#000000" fill-opacity="0.30"/>\n'
+                '  <text id="scrim_body" x="140" y="540" font-size="20" font-family="PingFang SC" fill="#FFFFFF">Subtitle Over Photo Scrim</text>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rep_hero = validate_file(photo_hero)
+            self.assertEqual(rep_hero["status"], "warning", rep_hero["issues"])
+            self.assertEqual(rep_hero["summary"]["errors"], 0, rep_hero["issues"])
+            contrast_warns = [i for i in rep_hero["issues"] if i["code"] == "LOW_CONTRAST_TEXT"]
+            self.assertEqual({i["target"] for i in contrast_warns}, {"wb_photo_title", "scrim_body"}, contrast_warns)
+            for item in contrast_warns:
+                self.assertEqual(item["severity"], "warning", item)
+                self.assertIn("Visual QA", item["message"])
+                self.assertTrue(item["detail"].get("over_image_backdrop"), item)
+
+            # 2) Text drawn BEFORE <image> (later z-order image) OR text over a fully opaque <rect> drawn on top of <image>
+            #    MUST remain a hard error!
+            strict_cases = root / "photo_zorder_strict.svg"
+            strict_cases.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <text id="before_img_fail" x="140" y="220" font-size="32" font-family="PingFang SC" fill="#FFFFFF">Drawn Before Photo</text>\n'
+                '  <image id="late_photo" x="80" y="100" width="1200" height="600" preserveAspectRatio="xMidYMid slice" href="dark_photo.png"/>\n'
+                '  <rect x="120" y="360" width="520" height="160" fill="#FFFFFF"/>\n'
+                '  <text id="opaque_card_fail" x="160" y="450" font-size="24" font-family="PingFang SC" fill="#E5E7EB">Occluded Card Bad Gray</text>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rep_strict = validate_file(strict_cases)
+            self.assertEqual(rep_strict["status"], "fail", rep_strict["issues"])
+            strict_errs = [i for i in rep_strict["issues"] if i["code"] == "LOW_CONTRAST_TEXT" and i["severity"] == "error"]
+            self.assertEqual({i["target"] for i in strict_errs}, {"before_img_fail", "opaque_card_fail"}, rep_strict["issues"])
+
+    def test_canvas_bounds_checks_flag_elements_with_stable_targets(self):
+        from check_svg import validate_file
+
+        with tempfile.TemporaryDirectory() as raw:
+            svg = Path(raw) / "bounds.svg"
             svg.write_text(
                 '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
                 '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
-                # text_1: broken faded main title (id="title" with opacity 0.20) -> MUST NOT be exempted!
-                '  <text id="title" x="96" y="130" font-size="44" font-weight="700" opacity="0.20" font-family="PingFang SC" fill="#111827">Faded Main Title Must Fail</text>\n'
-                # text_2: broken faded 16px body prose (rgba alpha 0.22, no decorative tag) -> MUST NOT be exempted!
-                '  <text id="faded_body" x="96" y="280" font-size="16" font-family="PingFang SC" fill="rgba(17, 24, 39, 0.22)">Unreadable Faded Body Copy</text>\n'
-                # text_3: intentional low-opacity (< 0.35) large decorative backdrop numeral -> EXEMPTED!
-                '  <text x="96" y="620" font-size="140" font-weight="800" opacity="0.12" font-family="Inter" fill="#111827">01</text>\n'
-                # text_4: intentional nested-group low-opacity (< 0.35) ambient backdrop word -> EXEMPTED!
-                '  <g opacity="0.4"><text x="720" y="540" font-size="56" opacity="0.6" font-family="Inter" fill="#334155">STRATEGY</text></g>\n'
-                # text_5: oversized pale watermark numeral sitting BEHIND foreground text -> EXEMPTED!
-                '  <text x="1200" y="520" font-size="120" font-weight="800" font-family="Inter" fill="#F1F5F9">02</text>\n'
-                '  <text x="1210" y="490" font-size="32" font-weight="700" font-family="PingFang SC" fill="#0F172A">前景核心主张</text>\n'
-                # text_7: data-role="chrome" light footer page counter -> EXEMPTED!
-                '  <text data-role="chrome" x="1824" y="1032" text-anchor="end" font-size="14" font-family="Inter" fill="#9CA3AF">01 / 08</text>\n'
-                # text_8: untagged light footer attribution watermark in bottom margin -> EXEMPTED!
-                '  <text x="96" y="1036" font-size="13" font-family="PingFang SC" fill="#9CA3AF">阿祖不看 TVC · demyth.info</text>\n'
-                # text_9: explicit data-decorative="true" light tag -> EXEMPTED!
-                '  <text data-decorative="true" x="960" y="1036" text-anchor="middle" font-size="13" font-family="Inter" fill="#CBD5E1">CONFIDENTIAL</text>\n'
+                '  <rect data-workbench-id="wb_rect_oob" id="rect_oob" x="1800" y="500" width="200" height="80" fill="#E5E7EB"/>\n'
+                '  <text id="txt_anchor_oob" x="1960" y="220" font-size="24" font-family="PingFang SC" fill="#111111">锚点越界</text>\n'
+                '  <text id="txt_oob" x="1750" y="650" font-size="24" font-family="PingFang SC" fill="#111111">九个中文字超出右边界</text>\n'
                 '</svg>\n',
                 encoding="utf-8",
             )
             rep = validate_file(svg)
-            contrast_targets = {i["target"] for i in rep["issues"] if i["code"] == "LOW_CONTRAST_TEXT"}
-            self.assertEqual(contrast_targets, {"text_1", "text_2"}, rep["issues"])
+            oob_rect = [i for i in rep["issues"] if i["code"] == "OUT_OF_BOUNDS"]
+            oob_txt = {i["target"]: i for i in rep["issues"] if i["code"] == "TEXT_OUT_OF_BOUNDS"}
+            self.assertEqual([i["target"] for i in oob_rect], ["wb_rect_oob"], rep["issues"])
+            self.assertEqual(oob_rect[0]["severity"], "error")
+            self.assertEqual(set(oob_txt), {"txt_anchor_oob", "txt_oob"}, rep["issues"])
+            self.assertEqual(oob_txt["txt_anchor_oob"]["severity"], "error", oob_txt)
+            self.assertEqual(oob_txt["txt_oob"]["severity"], "warning", oob_txt)
 
-    def test_pingfang_plus_10_overflow_text_overlap_and_bounds(self):
-        from check_svg import validate_file
-
-        with tempfile.TemporaryDirectory() as raw:
-            svg = Path(raw) / "geom.svg"
-            svg.write_text(
+            # Estimated-width-only text overflow (anchor inside canvas) emits non-blocking warning
+            est_only = Path(raw) / "est_only.svg"
+            est_only.write_text(
                 '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
                 '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
-                '  <rect x="100" y="100" width="196" height="40" rx="20" fill="#111111"/>\n'
-                '  <text x="198" y="126" text-anchor="middle" font-size="20" font-family="PingFang SC" fill="#FFFFFF">品牌战略核心词组测试</text>\n'
-                '  <text x="100" y="300" font-size="28" font-family="PingFang SC" fill="#111111">First Overlapping Line</text>\n'
-                '  <text x="120" y="308" font-size="28" font-family="PingFang SC" fill="#111111">Second Overlapping Line</text>\n'
-                '  <rect x="1800" y="500" width="200" height="80" fill="#E5E7EB"/>\n'
-                '  <text x="1750" y="650" font-size="24" font-family="PingFang SC" fill="#111111">九个中文字超出右边界</text>\n'
+                '  <text id="txt_est" x="1750" y="650" font-size="24" font-family="PingFang SC" fill="#111111">九个中文字超出右边界</text>\n'
                 '</svg>\n',
                 encoding="utf-8",
             )
-            rep = validate_file(svg)
-            codes = {i["code"] for i in rep["issues"]}
-            self.assertIn("TEXT_OVERFLOWS_CONTAINER", codes)
-            self.assertIn("TEXT_OVERLAP", codes)
-            self.assertIn("OUT_OF_BOUNDS", codes)
-            self.assertIn("TEXT_OUT_OF_BOUNDS", codes)
+            rep_est = validate_file(est_only)
+            self.assertEqual(rep_est["status"], "warning", rep_est["issues"])
+            self.assertEqual(rep_est["summary"]["errors"], 0, rep_est["issues"])
+            self.assertEqual(rep_est["summary"]["warnings"], 1, rep_est["issues"])
 
-    def test_emoji_undefined_css_var_images_font_weight_markers_filters_and_generic_font(self):
+    def test_undefined_css_var_images_font_weight_markers_filters_and_generic_font(self):
         from check_svg import validate_file
 
         with tempfile.TemporaryDirectory() as raw:
@@ -335,18 +392,18 @@ class CheckSvgGateTests(unittest.TestCase):
                 '    <style>:root { --ink: #111111; } .bad { fill: var(--missing-tok, #333); }</style>\n'
                 '  </defs>\n'
                 '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
-                '  <text x="80" y="120" font-size="28" font-family="sans-serif" font-weight="ultra-bold" fill="var(--ink)">🎯 Emoji Title</text>\n'
-                '  <text class="bad" x="80" y="200" font-size="24" font-family="PingFang SC">Missing Var Fallback</text>\n'
-                '  <text x="80" y="260" font-size="24" font-family="PingFang SC" fill="var(--no-fallback)">Missing Var Bare</text>\n'
-                '  <line x1="80" y1="320" x2="300" y2="320" stroke="#111111" stroke-width="2" marker-end="url(#arr)"/>\n'
-                '  <image x="80" y="400" width="300" height="200" preserveAspectRatio="none" href="does_not_exist.png"/>\n'
+                '  <text id="t_compat" x="80" y="120" font-size="28" font-family="sans-serif" font-weight="ultra-bold" fill="var(--ink)">🎯 Emoji Title</text>\n'
+                '  <text id="t_fb" class="bad" x="80" y="200" font-size="24" font-family="PingFang SC">Missing Var Fallback</text>\n'
+                '  <text id="t_bare" x="80" y="260" font-size="24" font-family="PingFang SC" fill="var(--no-fallback)">Missing Var Bare</text>\n'
+                '  <line id="l_arr" x1="80" y1="320" x2="300" y2="320" stroke="#111111" stroke-width="2" marker-end="url(#arr)"/>\n'
+                '  <image id="img_bad" x="80" y="400" width="300" height="200" preserveAspectRatio="none" href="does_not_exist.png"/>\n'
                 '</svg>\n',
                 encoding="utf-8",
             )
             rep = validate_file(svg)
             codes = {i["code"] for i in rep["issues"]}
+            self.assertNotIn("EMOJI_IN_SLIDE_TEXT", codes)
             for expected in (
-                "EMOJI_IN_SLIDE_TEXT",
                 "UNDEFINED_CSS_VAR",
                 "MISSING_IMAGE",
                 "IMAGE_STRETCHED",
@@ -357,30 +414,337 @@ class CheckSvgGateTests(unittest.TestCase):
             ):
                 self.assertIn(expected, codes, f"Missing {expected} in {codes}")
             undef = [i for i in rep["issues"] if i["code"] == "UNDEFINED_CSS_VAR"]
-            self.assertGreaterEqual(len(undef), 2, undef)
+            self.assertEqual(len(undef), 1, undef)
+            self.assertEqual(undef[0]["detail"]["token"], "--no-fallback")
+            self.assertEqual(undef[0]["target"], "t_bare")
 
-    def test_chart_bg_gridline_exempted_while_foreground_line_still_flags_crosses_text(self):
-        from check_svg import validate_file
+    def test_shared_css_color_parsing_across_check_and_template_contrast_and_fingerprint(self):
+        import shutil
+        from check_svg import validate_file, validator_fingerprint
+        from template_ops import contrast_ratio
+
+        # WCAG contrast_ratio agrees across hex, CSS4 rgb/hsl, and standard CSS named colors
+        self.assertAlmostEqual(contrast_ratio("#000000", "#FFFFFF"), 21.0, places=2)
+        self.assertAlmostEqual(contrast_ratio("black", "white"), 21.0, places=2)
+        self.assertAlmostEqual(contrast_ratio("red", "#FFFFFF"), contrast_ratio("#FF0000", "#FFFFFF"), places=4)
+        self.assertAlmostEqual(contrast_ratio("rgb(0 0 0 / 100%)", "hsl(0 0% 100%)"), 21.0, places=2)
+        self.assertAlmostEqual(contrast_ratio("rebeccapurple", "#FFFFFF"), contrast_ratio("#663399", "#FFFFFF"), places=4)
 
         with tempfile.TemporaryDirectory() as raw:
-            svg = Path(raw) / "gridline.svg"
+            root = Path(raw)
+            svg = root / "named_css4.svg"
             svg.write_text(
                 '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
-                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
-                '  <g data-slot-id="c1" data-slot-engine="chart" data-slot-hash="0123456789abcdef">\n'
-                '    <g class="mark-rule role-axis-grid">\n'
-                '      <line x1="200" y1="260" x2="200" y2="540" stroke="#D1D5DB" stroke-width="1"/>\n'
-                '    </g>\n'
-                '    <text id="chart_val" x="160" y="380" font-size="24" font-family="PingFang SC" fill="#111111">253 条</text>\n'
-                '  </g>\n'
-                '  <line x1="120" y1="700" x2="480" y2="700" stroke="#111111" stroke-width="2"/>\n'
-                '  <text id="fg_text" x="200" y="706" font-size="24" font-family="PingFang SC" fill="#111111">Foreground Crossed</text>\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="white"/>\n'
+                '  <text id="ok_rebecca" x="100" y="140" font-size="24" font-family="PingFang SC" fill="rebeccapurple">High Contrast Purple</text>\n'
+                '  <text id="bad_papaya" x="100" y="220" font-size="24" font-family="PingFang SC" fill="papayawhip">Invisible Papaya</text>\n'
                 '</svg>\n',
                 encoding="utf-8",
             )
             rep = validate_file(svg)
-            crosses = [i for i in rep["issues"] if i["code"] == "LINE_CROSSES_TEXT"]
-            self.assertEqual([c["target"] for c in crosses], ["text_2"], crosses)
+            low_targets = {i["target"] for i in rep["issues"] if i["code"] == "LOW_CONTRAST_TEXT"}
+            self.assertEqual(low_targets, {"bad_papaya"}, rep["issues"])
+
+            # validator_fingerprint must change when lib/css_color.py changes
+            fake_scripts = root / "scripts"
+            shutil.copytree(SCRIPTS_DIR / "lib", fake_scripts / "lib")
+            for fname in ("check_svg.py", "copy_audit.py"):
+                shutil.copy2(SCRIPTS_DIR / fname, fake_scripts / fname)
+            css_color_copy = fake_scripts / "lib" / "css_color.py"
+            self.assertTrue(css_color_copy.is_file(), "Expected shared lib/css_color.py module")
+            fp1 = validator_fingerprint(fake_scripts)
+            css_color_copy.write_text(css_color_copy.read_text(encoding="utf-8") + "\n# touch\n", encoding="utf-8")
+            fp2 = validator_fingerprint(fake_scripts)
+            self.assertNotEqual(fp1, fp2)
+
+    def test_css_var_fallbacks_resolve_cleanly_and_inline_style_does_not_double_report(self):
+        import xml.etree.ElementTree as ET
+        from check_svg import validate_file
+        from lib.svg_style_inline import expand_for_inline
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+
+            # 1) Legal var(--token, fallback) expressions (hex, rgba() with parens, nested var(), defined with unused fallback)
+            #    resolve cleanly with zero UNDEFINED_CSS_VAR; resolved fallback participates in WCAG contrast.
+            valid_svg = root / "fallbacks.svg"
+            valid_svg.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <defs><style>:root { --ink: #111827; }</style></defs>\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <text id="fb_hex" x="100" y="120" font-size="24" font-family="PingFang SC" fill="var(--missing-1, #111827)">Hex Fallback</text>\n'
+                '  <text id="fb_rgba" x="100" y="180" font-size="24" font-family="PingFang SC" fill="var(--missing-2, rgba(17, 24, 39, 0.95))">RGBA Fallback</text>\n'
+                '  <text id="fb_nested" x="100" y="240" font-size="24" font-family="PingFang SC" fill="var(--missing-a, var(--missing-b, #0F172A))">Nested Fallback</text>\n'
+                '  <text id="fb_defined" x="100" y="300" font-size="24" font-family="PingFang SC" fill="var(--ink, var(--unused-missing))">Defined Primary</text>\n'
+                '  <text id="fb_inline_low" x="100" y="360" font-size="24" font-family="PingFang SC" style="fill: var(--missing-3, #CBD5E1)">Low Contrast Fallback</text>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rep_valid = validate_file(valid_svg)
+            self.assertEqual([i for i in rep_valid["issues"] if i["code"] == "UNDEFINED_CSS_VAR"], [], rep_valid["issues"])
+            low_contrast = [i for i in rep_valid["issues"] if i["code"] == "LOW_CONTRAST_TEXT"]
+            self.assertEqual([i["target"] for i in low_contrast], ["fb_inline_low"], rep_valid["issues"])
+
+            # expand_for_inline also resolves all legal fallbacks cleanly
+            tree_ok = ET.fromstring(valid_svg.read_text(encoding="utf-8"))
+            expand_for_inline(tree_ok, raw_svg_text=valid_svg.read_text(encoding="utf-8"))
+            by_id = {n.get("id"): n for n in tree_ok.iter() if n.get("id")}
+            self.assertEqual(by_id["fb_hex"].get("fill"), "#111827")
+            self.assertEqual(by_id["fb_rgba"].get("fill"), "rgba(17, 24, 39, 0.95)")
+            self.assertEqual(by_id["fb_nested"].get("fill"), "#0F172A")
+            self.assertEqual(by_id["fb_defined"].get("fill"), "#111827")
+            self.assertEqual(by_id["fb_inline_low"].get("fill"), "#CBD5E1")
+
+            # 2) Inline style="fill: var(--missing)" reports ONCE (on fill, NOT duplicated on style)
+            #    and chained var(--a, var(--b)) with both undefined reports ONCE for --b.
+            bad_svg = root / "undef_inline.svg"
+            bad_svg.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <text id="t_inline_missing" x="100" y="140" font-size="24" font-family="PingFang SC" style="fill: var(--missing-inline)">Inline Missing</text>\n'
+                '  <text id="t_chained_missing" x="100" y="220" font-size="24" font-family="PingFang SC" fill="var(--a-miss, var(--b-miss))">Chained Missing</text>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rep_bad = validate_file(bad_svg)
+            undef_issues = [i for i in rep_bad["issues"] if i["code"] == "UNDEFINED_CSS_VAR"]
+            self.assertEqual(len(undef_issues), 2, undef_issues)
+            by_target = {i["target"]: i for i in undef_issues}
+            self.assertEqual(set(by_target), {"t_inline_missing", "t_chained_missing"})
+            self.assertEqual(by_target["t_inline_missing"]["detail"]["attribute"], "fill")
+            self.assertEqual(by_target["t_inline_missing"]["detail"]["token"], "--missing-inline")
+            self.assertEqual(by_target["t_chained_missing"]["detail"]["attribute"], "fill")
+            self.assertEqual(by_target["t_chained_missing"]["detail"]["token"], "--b-miss")
+
+            # expand_for_inline also does not duplicate style= alongside fill=
+            tree_bad = ET.fromstring(bad_svg.read_text(encoding="utf-8"))
+            with self.assertRaises(ValueError) as ctx:
+                expand_for_inline(tree_bad, raw_svg_text=bad_svg.read_text(encoding="utf-8"))
+            err_msg = str(ctx.exception)
+            self.assertIn("fill='var(--missing-inline)'", err_msg)
+            self.assertNotIn("style=", err_msg)
+
+    def test_malformed_xml_canvas_numeric_equivalence_security_and_image_path_traversal(self):
+        from check_svg import validate_file
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+
+            # 1) Malformed XML emits structured INVALID_XML error instead of raising ET.ParseError
+            for name, bad_xml in (
+                ("unclosed.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080"><text>unclosed</svg>'),
+                ("unescaped_amp.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080"><text>A & B</text></svg>'),
+                ("empty.svg", ""),
+                ("not_svg.svg", "<html><body>hello</body></html>"),
+            ):
+                p = root / name
+                p.write_text(bad_xml, encoding="utf-8")
+                rep = validate_file(p)
+                self.assertEqual(rep["status"], "fail", f"{name}: {rep}")
+                self.assertEqual(rep["summary"]["errors"], 1, f"{name}: {rep}")
+                self.assertEqual(rep["issues"][0]["code"], "INVALID_XML", f"{name}: {rep}")
+                self.assertEqual(rep["issues"][0]["severity"], "error", f"{name}: {rep}")
+
+            # 2) Root width/height/viewBox numeric equivalence
+            equiv_svg = root / "equiv.svg"
+            equiv_svg.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920px" height="1080.0" viewBox="0, 0, 1920.0, 1080">\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <text id="ok_txt" x="80" y="120" font-size="32" font-family="PingFang SC" fill="#111827">Numeric Equiv</text>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rep_equiv = validate_file(equiv_svg)
+            self.assertEqual(rep_equiv["status"], "pass", rep_equiv["issues"])
+
+            bad_canvas = root / "bad_canvas.svg"
+            bad_canvas.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="1080" viewBox="10 0 1920 1080">\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <text x="80" y="120" font-size="32" font-family="PingFang SC" fill="#111827">Bad Canvas</text>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rep_bad_canvas = validate_file(bad_canvas)
+            bad_canvas_codes = {i["code"] for i in rep_bad_canvas["issues"] if i["severity"] == "error"}
+            self.assertIn("INVALID_CANVAS_SIZE", bad_canvas_codes)
+            self.assertIn("INVALID_VIEWBOX", bad_canvas_codes)
+
+            # 3) Security: <script>, javascript: hrefs, and on* event handlers blocked everywhere (including inside data-slot-export="image")
+            sec_svg = root / "security.svg"
+            sec_svg.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect id="bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF" onload="alert(1)"/>\n'
+                '  <script id="evil_script">alert(1)</script>\n'
+                '  <a id="js_link" href="javascript:alert(1)"><text x="80" y="120" font-size="24" font-family="PingFang SC" fill="#111111">Link</text></a>\n'
+                '  <g data-slot-id="fx_1" data-slot-export="image">\n'
+                '    <rect data-workbench-id="wb_click" id="inner_rect" x="100" y="200" width="200" height="100" fill="#111827" onclick="evil()"/>\n'
+                '    <script id="inner_script">console.log(1)</script>\n'
+                '  </g>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rep_sec = validate_file(sec_svg)
+            self.assertEqual(rep_sec["status"], "fail")
+            script_targets = {i["target"] for i in rep_sec["issues"] if i["code"] == "PROHIBITED_SCRIPT" and i["severity"] == "error"}
+            handler_targets = {i["target"] for i in rep_sec["issues"] if i["code"] == "PROHIBITED_EVENT_HANDLER" and i["severity"] == "error"}
+            self.assertEqual(script_targets, {"evil_script", "js_link", "inner_script"}, rep_sec["issues"])
+            self.assertEqual(handler_targets, {"bg", "wb_click"}, rep_sec["issues"])
+
+            # 4) Image path traversal escaping project root (and standalone dir) is blocked even when target exists on disk
+            (root / "secret.png").write_bytes(_png_bytes(40, 20))
+            proj = root / "board_proj"
+            (proj / "_internal").mkdir(parents=True)
+            (proj / "_internal" / "manifest.json").write_text(json.dumps({"canvas": {"width": 1920, "height": 1080}}), encoding="utf-8")
+            (proj / "_internal" / "uploads").mkdir(parents=True)
+            (proj / "_internal" / "uploads" / "ok.png").write_bytes(_png_bytes(40, 20))
+            (proj / "slides").mkdir(parents=True)
+            trav_svg = proj / "slides" / "p01.svg"
+            trav_svg.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <image id="ok_img" x="80" y="80" width="200" height="100" preserveAspectRatio="xMidYMid meet" href="../_internal/uploads/ok.png"/>\n'
+                '  <image data-workbench-id="wb_escape" id="esc_img" x="320" y="80" width="200" height="100" preserveAspectRatio="xMidYMid meet" href="../../secret.png"/>\n'
+                '  <g data-slot-export="image">\n'
+                '    <image id="slot_escape" x="560" y="80" width="200" height="100" preserveAspectRatio="xMidYMid meet" href="../../secret.png"/>\n'
+                '  </g>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rep_trav = validate_file(trav_svg)
+            self.assertEqual(rep_trav["status"], "fail")
+            trav_issues = [i for i in rep_trav["issues"] if i["code"] == "IMAGE_PATH_TRAVERSAL" and i["severity"] == "error"]
+            self.assertEqual({i["target"] for i in trav_issues}, {"wb_escape", "slot_escape"}, rep_trav["issues"])
+
+            # Standalone SVG without project root confines to svg directory
+            sub_dir = root / "standalone"
+            sub_dir.mkdir()
+            standalone_svg = sub_dir / "slide.svg"
+            standalone_svg.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <image id="stand_escape" x="80" y="80" width="200" height="100" preserveAspectRatio="xMidYMid meet" href="../secret.png"/>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rep_stand = validate_file(standalone_svg)
+            stand_trav = [i for i in rep_stand["issues"] if i["code"] == "IMAGE_PATH_TRAVERSAL"]
+            self.assertEqual([i["target"] for i in stand_trav], ["stand_escape"], rep_stand["issues"])
+
+    def test_drawingml_redlines_block_ordinary_elements_but_exempt_image_export_slot_subtrees(self):
+        from check_svg import validate_file
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+
+            # 1) Ordinary elements hit every DrawingML hard error with stable data-workbench-id / id targets
+            ordinary_bad = root / "ordinary_bad.svg"
+            ordinary_bad.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <defs>\n'
+                '    <filter id="f_bad"><feGaussianBlur stdDeviation="2"/></filter>\n'
+                '    <marker id="m_bad" markerWidth="10" markerHeight="10"><path d="M0,0 L10,5 L0,10 z"/></marker>\n'
+                '    <mask id="k_bad"><rect x="0" y="0" width="200" height="200" fill="#FFFFFF"/></mask>\n'
+                '    <g id="sym_bad"><rect x="0" y="0" width="20" height="20" fill="#111111"/></g>\n'
+                '  </defs>\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <rect data-workbench-id="wb_filt" id="r_filt" x="80" y="80" width="120" height="60" fill="#4F46E5" filter="url(#f_bad)"/>\n'
+                '  <line id="l_mark" x1="80" y1="180" x2="240" y2="180" stroke="#111111" stroke-width="2" marker-end="url(#m_bad)"/>\n'
+                '  <rect id="r_mask" x="80" y="220" width="120" height="60" fill="#4F46E5" mask="url(#k_bad)"/>\n'
+                '  <foreignObject id="fo_bad" x="80" y="300" width="120" height="60"><div xmlns="http://www.w3.org/1999/xhtml">hi</div></foreignObject>\n'
+                '  <use id="use_bad" href="#sym_bad" x="80" y="380"/>\n'
+                '  <rect id="r_anim" x="80" y="420" width="60" height="40" fill="#111111"><animate id="anim_bad" attributeName="x" from="80" to="160" dur="1s"/></rect>\n'
+                '  <rect data-workbench-id="wb_rot" id="r_rot" x="300" y="80" width="100" height="60" fill="#111111" transform="rotate(15 350 110)"/>\n'
+                '  <text data-workbench-id="wb_tlen" id="t_len" x="300" y="220" font-size="24" font-family="PingFang SC" fill="#111111" textLength="180" lengthAdjust="spacing">Stretched</text>\n'
+                '  <text id="t_wt" x="300" y="280" font-size="24" font-family="PingFang SC" font-weight="550" fill="#111111">Bad Weight</text>\n'
+                '  <text id="t_gen" x="300" y="340" font-size="24" font-family="sans-serif" fill="#111111">Generic Font</text>\n'
+                '  <text id="t_nofill" x="300" y="400" font-size="24" font-family="PingFang SC">Missing Fill</text>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rep_bad = validate_file(ordinary_bad)
+            self.assertEqual(rep_bad["status"], "fail")
+            by_code = {}
+            for issue in rep_bad["issues"]:
+                if issue["severity"] == "error":
+                    by_code.setdefault(issue["code"], set()).add(issue["target"])
+            self.assertIn("wb_filt", by_code.get("PROHIBITED_FILTER", set()))
+            self.assertIn("l_mark", by_code.get("PROHIBITED_MARKER", set()))
+            self.assertIn("r_mask", by_code.get("PROHIBITED_MASK", set()))
+            self.assertIn("fo_bad", by_code.get("PROHIBITED_FOREIGNOBJECT", set()))
+            self.assertIn("use_bad", by_code.get("PROHIBITED_USE", set()))
+            self.assertIn("anim_bad", by_code.get("PROHIBITED_ANIMATE", set()))
+            self.assertIn("wb_rot", by_code.get("PROHIBITED_TRANSFORM", set()))
+            self.assertIn("wb_tlen", by_code.get("PROHIBITED_TEXTLENGTH", set()))
+            self.assertIn("wb_tlen", by_code.get("PROHIBITED_LENGTHADJUST", set()))
+            self.assertIn("t_wt", by_code.get("INVALID_FONT_WEIGHT", set()))
+            self.assertIn("t_gen", by_code.get("GENERIC_FONT_FAMILY", set()))
+            self.assertIn("t_nofill", by_code.get("MISSING_FILL", set()))
+
+            # 2) Descendants of <g data-slot-export="image"> (plus top-level <defs> referenced exclusively by it)
+            #    pass daily check without triggering DrawingML-only syntax errors.
+            slot_ok = root / "slot_image_ok.svg"
+            slot_ok.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <defs>\n'
+                '    <filter id="fx_blur"><feGaussianBlur stdDeviation="3"/></filter>\n'
+                '    <marker id="fx_arr" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#4F46E5"/></marker>\n'
+                '    <mask id="fx_mask"><rect x="100" y="200" width="400" height="200" fill="#FFFFFF" transform="rotate(5 300 300)"/></mask>\n'
+                '    <g id="fx_icon"><rect x="0" y="0" width="24" height="24" fill="#4F46E5" transform="rotate(45 12 12)"/></g>\n'
+                '  </defs>\n'
+                '  <rect id="bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <text id="outer_title" x="80" y="120" font-size="40" font-weight="700" font-family="PingFang SC" fill="#111827">Editable Outer Title</text>\n'
+                '  <g data-slot-id="fx_01" data-slot-export="image">\n'
+                '    <rect id="s_filt" x="120" y="240" width="320" height="180" rx="16" fill="#EEF2FF" filter="url(#fx_blur)" transform="rotate(-6 280 330)"/>\n'
+                '    <line id="s_arr" x1="160" y1="480" x2="420" y2="480" stroke="#4F46E5" stroke-width="3" marker-end="url(#fx_arr)"/>\n'
+                '    <rect id="s_mask" x="520" y="240" width="240" height="160" fill="#DBEAFE" mask="url(#fx_mask)"/>\n'
+                '    <use id="s_use" href="#fx_icon" x="560" y="450"/>\n'
+                '    <foreignObject id="s_fo" x="820" y="240" width="200" height="80"><div xmlns="http://www.w3.org/1999/xhtml">HTML</div></foreignObject>\n'
+                '    <rect id="s_anim" x="820" y="360" width="80" height="40" fill="#4F46E5"><animate attributeName="opacity" from="0.5" to="1" dur="1s"/></rect>\n'
+                '    <text id="s_txt" x="160" y="330" font-size="24" font-family="PingFang SC" font-weight="550" fill="#1E1B4B" textLength="160" lengthAdjust="spacing">Slot Text</text>\n'
+                '    <text id="s_rot_txt" x="0" y="0" font-size="20" font-family="PingFang SC" fill="#111827" transform="rotate(-90) translate(-600 900)">Rotated Inside Slot</text>\n'
+                '  </g>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rep_ok = validate_file(slot_ok)
+            self.assertEqual(rep_ok["status"], "pass", rep_ok["issues"])
+            self.assertEqual(rep_ok["summary"]["errors"], 0, rep_ok["issues"])
+
+            # 3) Shared <filter> used by both image-export slot and an ordinary element still fails on ordinary element
+            mixed = root / "mixed_filter.svg"
+            mixed.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <defs><filter id="shared_f"><feGaussianBlur stdDeviation="2"/></filter></defs>\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <rect id="outer_offender" x="80" y="80" width="200" height="100" fill="#4F46E5" filter="url(#shared_f)"/>\n'
+                '  <g data-slot-export="image"><rect id="inner_ok" x="400" y="80" width="200" height="100" fill="#4F46E5" filter="url(#shared_f)"/></g>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rep_mixed = validate_file(mixed)
+            filt_targets = {i["target"] for i in rep_mixed["issues"] if i["code"] == "PROHIBITED_FILTER"}
+            self.assertIn("outer_offender", filt_targets, rep_mixed["issues"])
+            self.assertNotIn("inner_ok", filt_targets, rep_mixed["issues"])
+
+            # 4) Non-DrawingML invariants (GENERIC_FONT_FAMILY, MISSING_FILL, UNDEFINED_CSS_VAR, IMAGE_STRETCHED)
+            #    remain active inside <g data-slot-export="image">.
+            slot_non_dml = root / "slot_non_dml.svg"
+            slot_non_dml.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <g data-slot-export="image">\n'
+                '    <text id="s_gen" x="120" y="200" font-size="24" font-family="sans-serif" fill="#111111">Generic</text>\n'
+                '    <text id="s_nofill" x="120" y="260" font-size="24" font-family="PingFang SC">NoFill</text>\n'
+                '    <rect id="s_undef" x="120" y="300" width="100" height="60" fill="var(--not-defined)"/>\n'
+                '  </g>\n'
+                '</svg>\n',
+                encoding="utf-8",
+            )
+            rep_non_dml = validate_file(slot_non_dml)
+            non_dml_codes = {i["code"] for i in rep_non_dml["issues"] if i["severity"] == "error"}
+            for expected in ("GENERIC_FONT_FAMILY", "MISSING_FILL", "UNDEFINED_CSS_VAR"):
+                self.assertIn(expected, non_dml_codes, rep_non_dml["issues"])
 
 
 class CopyAuditTests(unittest.TestCase):
@@ -434,14 +798,14 @@ class CopyAuditTests(unittest.TestCase):
             self.assertEqual(ok_res["status"], "matched", ok_res)
             self.assertEqual(ok_res["issues"], [])
 
-            # 2) Altered chart data label (82% -> 85%) MUST be caught even though axis-ticks are ignored
+            # 2) Purely additive chart data label (82% -> 85% while 82% stays in body) emits COPY_ADDED_TEXT warning
             svg.write_text(matched_svg.replace(">82%</text>", ">85%</text>"), encoding="utf-8")
             chart_res = audit_copy(root, page, svg)
             self.assertEqual(chart_res["status"], "warning", chart_res)
-            self.assertIn("COPY_NOT_IN_BASELINE", [i["code"] for i in chart_res["issues"]])
-            self.assertTrue(any("85%" in s["text"] for s in chart_res["suspect_text"]), chart_res)
+            self.assertIn("COPY_ADDED_TEXT", [i["code"] for i in chart_res["issues"]])
+            self.assertTrue(any("85%" in s["text"] for s in chart_res["added_text"]), chart_res)
 
-            # 3) Added prose + missing baseline sentence -> both COPY_NOT_IN_BASELINE & COPY_MISSING_FROM_SVG
+            # 3) Added prose + missing baseline sentence -> both COPY_ADDED_TEXT & COPY_MISSING_FROM_SVG
             svg.write_text(
                 matched_svg
                 .replace("核心网关 API Gateway 稳定支撑", "未确认的新增文案")
@@ -450,7 +814,7 @@ class CopyAuditTests(unittest.TestCase):
             )
             both_res = audit_copy(root, page, svg)
             codes = {i["code"] for i in both_res["issues"]}
-            self.assertIn("COPY_NOT_IN_BASELINE", codes)
+            self.assertIn("COPY_ADDED_TEXT", codes)
             self.assertIn("COPY_MISSING_FROM_SVG", codes)
 
 
@@ -498,17 +862,24 @@ class BoardCheckCliAndOverviewTests(unittest.TestCase):
     def test_multi_page_check_stitches_3_col_overview_and_filters_pages(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            md = root / "deck.md"
-            md.write_text(
-                "# Deck\n\n"
-                "## Slide One\n\nAlpha\n\n"
-                "## Slide Two\n\nBeta\n\n"
-                "## Slide Three\n\nGamma\n\n"
-                "## Slide Four\n\nDelta\n",
+            pages_json = root / "pages.json"
+            pages_json.write_text(
+                json.dumps(
+                    {
+                        "project": "Deck",
+                        "pages": [
+                            {"title": "Slide One", "content": "Alpha"},
+                            {"title": "Slide Two", "content": "Beta"},
+                            {"title": "Slide Three", "content": "Gamma"},
+                            {"title": "Slide Four", "content": "Delta"},
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
                 encoding="utf-8",
             )
             proj = root / "multi-proj"
-            init_res = _run_cli("init", str(proj), "--source", str(md))
+            init_res = _run_cli("init", str(proj), "--source", str(pages_json))
             self.assertEqual(init_res.returncode, 0, init_res.stderr)
 
             res = _run_cli("check", str(proj))
@@ -615,12 +986,12 @@ class BoardCheckCliAndOverviewTests(unittest.TestCase):
             self.assertFalse(bad_asset_out["ok"])
             self.assertEqual(bad_asset_out["code"], "asset_guard_violation")
 
-            # 3) Valid text & asset, but adds SVG hard error (emoji) -> check fails with exit 1 & renders PNG for Visual QA
+            # 3) Valid text & asset, but adds SVG hard error (generic font) -> check fails with exit 1 & renders PNG for Visual QA
             working.write_text(
                 '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
                 '  <rect id="bg" data-workbench-id="bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
                 '  <text id="title" data-workbench-id="title" x="80" y="120" font-size="40" font-family="PingFang SC" fill="#111827">Human Locked Title</text>\n'
-                '  <text id="bad_emoji" data-workbench-id="bad_emoji" x="80" y="180" font-size="24" font-family="PingFang SC" fill="#111827">🎯 Blocked</text>\n'
+                '  <text id="bad_font" data-workbench-id="bad_font" x="80" y="180" font-size="24" font-family="sans-serif" fill="#111827">Blocked Font</text>\n'
                 '  <image id="hero" data-workbench-id="hero" x="80" y="220" width="400" height="300" preserveAspectRatio="xMidYMid slice" href="../_internal/uploads/new.png"/>\n'
                 '</svg>\n',
                 encoding="utf-8",
@@ -629,7 +1000,7 @@ class BoardCheckCliAndOverviewTests(unittest.TestCase):
             self.assertNotEqual(bad_svg.returncode, 0)
             bad_svg_out = json.loads(bad_svg.stdout)
             self.assertFalse(bad_svg_out["ok"])
-            self.assertIn("EMOJI_IN_SLIDE_TEXT", bad_svg_out["pages"][0]["issue_codes"])
+            self.assertIn("GENERIC_FONT_FAMILY", bad_svg_out["pages"][0]["issue_codes"])
             self.assertTrue((proj / "_internal" / "preview" / "pages" / "p01.png").is_file())
 
     def test_board_check_lint_only_reports_diagnostics_and_guards_without_mutating_store_or_preview(self):
@@ -651,12 +1022,15 @@ class BoardCheckCliAndOverviewTests(unittest.TestCase):
             head_before = _snapshot(proj / "_internal" / "store")
             preview_before = _snapshot(proj / "_internal" / "preview")
 
+            photo = proj / "_internal" / "uploads" / "dark_bg.png"
+            photo.parent.mkdir(parents=True, exist_ok=True)
+            photo.write_bytes(_png_bytes(400, 200, (0x10, 0x12, 0x18)))
             working = proj / "slides" / "p01.svg"
             working.write_text(
                 '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
                 '  <rect id="bg" data-workbench-id="bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
-                '  <text id="title" data-workbench-id="title" x="120" y="200" font-size="36" font-family="PingFang SC" fill="#111827">Lint Title</text>\n'
-                '  <line x1="120" y1="204" x2="320" y2="204" stroke="#E11D48" stroke-width="2"/>\n'
+                '  <image id="hero_photo" data-workbench-id="hero_photo" x="80" y="120" width="800" height="400" preserveAspectRatio="xMidYMid slice" href="../_internal/uploads/dark_bg.png"/>\n'
+                '  <text id="title" data-workbench-id="title" x="120" y="260" font-size="36" font-family="PingFang SC" fill="#FFFFFF">Lint Title</text>\n'
                 '</svg>\n',
                 encoding="utf-8",
             )
@@ -667,7 +1041,7 @@ class BoardCheckCliAndOverviewTests(unittest.TestCase):
             self.assertTrue(warn_out["lint_only"])
             self.assertEqual(warn_out["committed_pages"], [])
             self.assertEqual(warn_out["status"], "warning")
-            self.assertIn("LINE_CROSSES_TEXT", warn_out["pages"][0]["issue_codes"])
+            self.assertIn("LOW_CONTRAST_TEXT", warn_out["pages"][0]["issue_codes"])
             self.assertEqual(_snapshot(proj / "_internal" / "store"), head_before)
             self.assertEqual(_snapshot(proj / "_internal" / "preview"), preview_before)
 
@@ -704,7 +1078,7 @@ class BoardCheckCliAndOverviewTests(unittest.TestCase):
             init_res = _run_cli("init", str(proj), "--title", "Slot Integration")
             self.assertEqual(init_res.returncode, 0, init_res.stderr)
 
-            apply_res = _run_cli("template", "apply", str(proj), "--template-id", "soft-bento")
+            apply_res = _run_cli("theme", "apply", str(proj), "--theme-id", "soft-bento")
             self.assertEqual(apply_res.returncode, 0, apply_res.stdout + apply_res.stderr)
 
             diag_spec = root / "diag.json"
@@ -715,7 +1089,7 @@ class BoardCheckCliAndOverviewTests(unittest.TestCase):
                         "engine": "diagram",
                         "mode": "anchored",
                         "nodes": [
-                            {"id": "a", "role": "apex", "shape": "pill", "cx": 400, "cy": 380, "w": 280, "h": 96, "label": "Input"},
+                            {"id": "a", "role": "accent", "shape": "pill", "cx": 400, "cy": 380, "w": 280, "h": 96, "label": "Input"},
                             {"id": "b", "role": "hub", "shape": "pill", "cx": 400, "cy": 640, "w": 280, "h": 96, "label": "Engine"},
                         ],
                         "edges": [{"from": "a", "to": "b", "label": "Flow", "labelDx": 36, "labelAnchor": "start"}],
@@ -802,3 +1176,40 @@ class BoardCheckCliAndOverviewTests(unittest.TestCase):
             written = build_overview_png([("p01", "中文标题渲染测试", slide_png)], out_png, canvas)
             self.assertTrue(Path(written).is_file())
             self.assertGreater(Path(written).stat().st_size, 500)
+
+    def test_check_parses_each_page_svg_once_without_copy_audit_reparse(self):
+        from unittest.mock import patch
+        import check_svg
+        import copy_audit
+
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            src_json = base / "pages.json"
+            src_json.write_text(
+                json.dumps(
+                    {
+                        "project": "Single Parse Deck",
+                        "pages": [
+                            {
+                                "title": "单次解析验证标题",
+                                "content": "确认基线正文一句。",
+                                "copy_confirmed": True,
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            proj = base / "single-parse-proj"
+            res_init = _run_cli("init", str(proj), "--source", str(src_json))
+            self.assertEqual(res_init.returncode, 0, res_init.stdout + res_init.stderr)
+
+            with patch.object(copy_audit.ET, "parse", side_effect=AssertionError("copy_audit must not re-parse SVG")):
+                lint_rep = check_svg.check_pages(proj, lint_only=True)
+                self.assertTrue(lint_rep["ok"], lint_rep)
+                self.assertEqual(lint_rep["pages"][0]["copy_audit"]["status"], "matched")
+
+                full_rep = check_svg.check_pages(proj)
+                self.assertTrue(full_rep["ok"], full_rep)
+                self.assertEqual(full_rep["pages"][0]["copy_audit"]["status"], "matched")

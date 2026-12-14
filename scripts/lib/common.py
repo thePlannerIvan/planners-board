@@ -1,4 +1,5 @@
 """Shared lightweight utilities for planners-board scripts and libraries."""
+import base64
 import hashlib
 import io
 import json
@@ -10,10 +11,18 @@ import shutil
 import struct
 import sys
 import tempfile
+from urllib.parse import unquote_to_bytes
 import zipfile
 from xml.etree import ElementTree as ET
 
 from lib.planners_modules import resolve_module
+
+ALLOWED_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg")
+
+
+def encode_json(value):
+    """Serialize a JSON value deterministically as UTF-8 bytes with trailing newline."""
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
 
 
 def assert_written_artifact(path, fmt):
@@ -101,6 +110,31 @@ def atomic_bytes(path, data):
             os.unlink(name)
 
 
+def atomic_copy(source_path, dest_path, *, prefix=None, suffix=""):
+    """Copy source_path to dest_path atomically with file and directory fsync."""
+    dest = Path(dest_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=prefix or ("." + dest.name + "-"),
+        suffix=suffix,
+        dir=dest.parent,
+    )
+    os.close(fd)
+    try:
+        shutil.copyfile(source_path, tmp_name)
+        with open(tmp_name, "rb") as handle:
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, dest)
+        dir_fd = os.open(dest.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+
+
 def load_json_dict(path, default=None):
     """Load a JSON object file safely, returning default on missing or corrupt files."""
     target = Path(path)
@@ -124,6 +158,38 @@ def sha256_file(path, *, missing_ok=False):
     if missing_ok and not target.is_file():
         return ""
     return sha256_bytes(target.read_bytes())
+
+
+def fingerprint_files(base_dir, rel_paths):
+    """Compute a deterministic SHA-256 fingerprint across an ordered set of relative source files."""
+    root = Path(base_dir)
+    payload = {}
+    for rel in rel_paths:
+        target = root / rel
+        payload[rel] = sha256_file(target) if target.is_file() else None
+    return sha256_bytes(json.dumps(payload, sort_keys=True).encode("utf-8"))
+
+
+def decode_data_uri(uri):
+    """Decode an RFC 2397 data: URI into (mime_type, raw_bytes), raising ValueError if invalid."""
+    text = str(uri or "").strip()
+    if not text.lower().startswith("data:") or "," not in text:
+        raise ValueError("Malformed data URI")
+    header, payload = text[5:].split(",", 1)
+    tokens = [part.strip().lower() for part in header.split(";") if part.strip()]
+    is_base64 = "base64" in tokens
+    mime_type = tokens[0] if (tokens and "/" in tokens[0]) else ""
+    if is_base64:
+        cleaned = re.sub(r"\s+", "", payload)
+        try:
+            data = base64.b64decode(cleaned, validate=True)
+        except Exception as exc:
+            raise ValueError(f"Invalid base64 data URI payload: {exc}") from exc
+    else:
+        data = unquote_to_bytes(payload)
+    if not data:
+        raise ValueError("Empty data URI payload")
+    return mime_type, data
 
 
 def image_dimensions(data, suffix=""):

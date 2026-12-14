@@ -189,7 +189,6 @@ async function restoreHistoricalRevision() {
     if (stored.revision !== receipt.revision) throw new Error('恢复后又有新版本，恢复草稿已保留');
     s.pending_history = null;
     await mergeStoredPage(p, stored);
-    p.preview_pending = true;
     previous = false;
     historicalMarkup = null;
     mountInlineSvg(p);
@@ -239,15 +238,24 @@ function detachSubmittedDraft(command) {
 
 async function notifyTask(task) {
   try {
-    const layoutCount = Object.values(task.pages || {}).filter(item => item.layout_id).length;
-    const bits = [];
-    if (task.template_id) bits.push('整套主题 ' + task.template_id);
-    if (layoutCount) bits.push(layoutCount + ' 页参考版式');
-    const detail = bits.length ? ('（' + bits.join('、') + '）') : '';
+    const pageKeys = Object.keys(task.pages || {});
+    const unit = task.scope === 'page' ? (pageKeys[0] || 'page') : 'deck';
+    const layoutPages = Object.entries(task.pages || {})
+      .filter(([, item]) => item?.layout_id)
+      .map(([key, item]) => ({ page: key, layout_id: item.layout_id }));
     if (review?.transport === 'postMessage') {
+      const wakeEvent = {
+        event: 'task',
+        project: data.project || '',
+        unit,
+        scope: task.scope,
+        task_id: task.task_id,
+        pages: pageKeys,
+        ...(layoutPages.length ? { layouts: layoutPages } : {}),
+      };
       await review.wake({
-        unit: task.scope === 'page' ? Object.keys(task.pages)[0] : '整套',
-        text: '画布工作台修改任务 ' + task.task_id + ' 已持久保存' + detail + '；读取持久任务及其页面绑定，只修改任务范围，版式按参考处理。'
+        ...wakeEvent,
+        text: 'planners-board event=task ' + JSON.stringify(wakeEvent),
       });
     }
     task.notification_failed = false;
@@ -270,14 +278,12 @@ async function dispatchFeedback(scope) {
   if (dispatchBusy) return false;
   if (!$('#regionDialog').hidden && $('#regionNote').value.trim()) saveRegion();
   if (!canCommand) { note('当前环境不支持提交修改任务', 'error'); return false; }
-  if (scope === 'page' && stagedTemplate) { note('已选整套主题：请用「提交整套修改」一起提交，模型才能先切换主题再改页', 'error'); return false; }
   const overall = scope === 'deck' ? $('#overall').value.trim() : '';
-  const pendingTemplate = scope === 'deck' ? stagedTemplate : null;
   const targets = pendingDispatch
     ? data.pages.filter(p => Object.hasOwn(pendingDispatch.pages, p.key))
     : (scope === 'page' ? [page()] : orderedPages()).filter(p => changed(p) || overall);
-  if (!pendingDispatch && !targets.length && !pendingTemplate) {
-    note('先填写修改意见、添加批注、选一个版式或换一套主题', 'error');
+  if (!pendingDispatch && !targets.length) {
+    note('先填写修改意见、添加批注或选一个参考版式', 'error');
     return false;
   }
   if (uploads) { note('请等待图片上传完成', 'error'); return false; }
@@ -290,20 +296,31 @@ async function dispatchFeedback(scope) {
     }
     if (!pendingDispatch) {
       const pages = {};
+      const overallText = scope === 'deck' ? $('#overall').value.trim() : '';
+      let allPagesLayoutOnly = targets.length > 0 && !overallText;
       for (const p of targets) {
         const s = state[p.key];
+        const layoutOnly = Boolean(
+          s.layout_staged
+          && !s.feedback.trim()
+          && !s.annotations.length
+          && !s.rewrite_elements.length
+          && !overallText
+        );
+        if (!layoutOnly) allPagesLayoutOnly = false;
         const entry = {
           revision: p.revision, feedback: s.feedback,
           annotations: structuredClone(s.annotations), assets: structuredClone(s.assets),
-          rewrite_elements: [...s.rewrite_elements]
+          rewrite_elements: [...s.rewrite_elements],
+          freeze_text: layoutOnly
         };
         if (s.layout_staged) entry.layout_id = s.layout_staged;
         pages[p.key] = entry;
       }
       pendingDispatch = {
         op: 'feedback', operation_id: 'feedback_' + uid(), scope, pages,
-        overall_feedback: scope === 'deck' ? $('#overall').value.trim() : '',
-        ...(pendingTemplate ? { template_id: pendingTemplate } : {})
+        overall_feedback: overallText,
+        freeze_text: allPagesLayoutOnly
       };
       detachSubmittedDraft(pendingDispatch);
       retainRecoveryDraft();
@@ -316,18 +333,14 @@ async function dispatchFeedback(scope) {
     for (const key of Object.keys(command.pages)) state[key].task = { id: receipt.task_id, status: 'pending' };
     const task = {
       task_id: receipt.task_id, scope: command.scope, pages: structuredClone(command.pages),
-      template_id: command.template_id || '', overall_feedback: command.overall_feedback,
+      overall_feedback: command.overall_feedback,
+      freeze_text: Boolean(command.freeze_text),
       status: 'pending', created_at: new Date().toISOString()
     };
     feedbackTasks[task.task_id] = task;
     for (const key of Object.keys(command.pages)) {
       const s = state[key], layout = command.pages[key]?.layout_id;
       if (s && layout) { s.layout_requested = layout; s.layout_staged = null; }
-    }
-    if (command.template_id) {
-      galleryData.applied_template_id = command.template_id;
-      for (const t of galleryData.templates) t.applied = t.template_id === command.template_id;
-      stagedTemplate = null;
     }
     pendingDispatch = null;
     retainRecoveryDraft();
@@ -358,8 +371,6 @@ function showSubmit() {
     const detail = layoutTargets.slice(0, 4).map(p => (p.title || p.key) + ' · ' + layoutShort(state[p.key].layout_staged)).join('、');
     parts.push(layoutTargets.length + ' 页参考版式（' + detail + (layoutTargets.length > 4 ? ' 等' : '') + '）');
   }
-  const tpl = galleryTemplate(stagedTemplate);
-  if (tpl) parts.push('整套主题 → ' + tpl.name);
   $('#stats').textContent = parts.length ? parts.join(' · ') : '还没有可提交的修改';
   $('#submitBatchBtn').textContent = '提交整套修改任务';
   $('#submitDialog').showModal();
@@ -430,6 +441,8 @@ window.addEventListener('pagehide', () => { retainRecoveryDraft(); });
       const head = await workbenchCommand({ op: 'state' });
       renderLeaseState(head.session_lease || null);
       if (typeof syncDirtyProtectedSlots === 'function') syncDirtyProtectedSlots(head.theme_visual_audit);
+      const hostThemeId = head.theme?.theme_id || head.template?.theme_id || head.template?.template_id;
+      if (hostThemeId && typeof syncAppliedTheme === 'function') syncAppliedTheme(hostThemeId);
       const failedNotifications = new Set(Object.values(feedbackTasks).filter(t => t.notification_failed).map(t => t.task_id));
       feedbackTasks = { ...feedbackTasks, ...(head.tasks || {}) };
       for (const task of Object.values(feedbackTasks)) if (failedNotifications.has(task.task_id)) task.notification_failed = true;

@@ -1,7 +1,6 @@
 /* Board page state store, autosave, recovery draft, CAS conflict rebase, and host sync. */
 const initialPageState = p => ({
   feedback: '',
-  decision: 'pass',
   rewrite_elements: [],
   notes: p.notes || '',
   annotations: [],
@@ -16,8 +15,7 @@ const initialPageState = p => ({
   task: null,
   layout_id: p.layout_id || '',
   layout_staged: null,
-  layout_requested: null,
-  selected: p.selected !== false
+  layout_requested: null
 });
 
 const state = Object.fromEntries(data.pages.map(p => [p.key, initialPageState(p)]));
@@ -30,7 +28,6 @@ let stale = false;
 let staleKeys = [];
 let dispatchBusy = false;
 let pendingDispatch = null;
-let stagedTemplate = null;
 let lastReplaceBatch = null;
 let restoredDraftMeta = null;
 
@@ -127,9 +124,7 @@ function markStaleFromPages() {
 function drawTaskState() {
   const tasks = Object.values(feedbackTasks).filter(t => t.pages?.[page().key]);
   const pending = tasks.filter(t => t.status === 'pending').length;
-  const deckTemplate = Object.values(feedbackTasks).filter(t => t.status === 'pending' && t.template_id && !Object.keys(t.pages || {}).length).length;
   $('#taskState').textContent = pending ? `${pending} 项修改已提交`
-    : deckTemplate ? '整套主题已提交，等待模型切换'
     : tasks.some(t => t.status === 'resolved') ? '修改已处理' : '';
 }
 
@@ -157,10 +152,6 @@ function drawFeedbackTasks() {
     if (item.layout_id) {
       const found = typeof layoutRecord === 'function' ? layoutRecord(item.layout_id) : null;
       add('参考版式：' + (found ? found.layout.name : item.layout_id));
-    }
-    if (task.template_id) {
-      const found = typeof galleryTemplate === 'function' ? galleryTemplate(task.template_id) : null;
-      add('整套主题：' + (found ? found.name : task.template_id));
     }
     add(item.feedback);
     for (const annotation of item.annotations || []) add('批注：' + annotation.text);
@@ -243,50 +234,55 @@ function patchEdits(p, desired, acknowledged) {
     if (!base) throw new Error('部分页面元素已变更；恢复草稿已保留');
     if (after.deleted) { if (!before.deleted) output.push({ element_id: id, kind: 'delete' }); continue; }
     if (before.deleted) throw new Error('已保存的删除需要先恢复历史版本');
-    const original = extractTextState(base);
-    const beforeText = before.text === undefined ? original.text : before.text;
-    const afterText = after.text === undefined ? original.text : after.text;
-    if (after.text_nodes || before.text_nodes) {
-      if (!after.text_nodes && after.text !== undefined) applyTextToDom(base, after.text, after.lines);
-      const nodes = after.text_nodes || svgTextNodes(base).nodes.map(({ element_id, slot, value }) => ({ element_id, slot, value }));
-      if (JSON.stringify(nodes) !== JSON.stringify(before.text_nodes)) output.push({ element_id: id, kind: 'text_nodes', nodes });
-    } else if (beforeText !== afterText || JSON.stringify(before.lines || null) !== JSON.stringify(after.lines || null)) {
-      const spans = [...base.querySelectorAll(':scope > tspan')];
-      const lines = Array.isArray(after.lines) ? after.lines : String(afterText).split('\n');
-      if (Array.isArray(after.lines) || spans.length > 0 || String(afterText).includes('\n')) {
-        output.push({ element_id: id, kind: 'text_lines', lines });
-      } else {
-        output.push({ element_id: id, kind: 'text', value: afterText });
-      }
-    }
     const attributes = {};
     if (before.font_size !== after.font_size) {
-      attributes['font-size'] = after.font_size === undefined ? base.getAttribute('font-size') : String(after.font_size);
-      base.querySelectorAll(':scope > tspan[font-size]').forEach(el => {
+      attributes['font-size'] = after.font_size === undefined
+        ? (readInlineStyleProp(base, 'font-size') || base.getAttribute('font-size'))
+        : String(after.font_size);
+      base.querySelectorAll(':scope > tspan').forEach(el => {
+        if (!el.hasAttribute('font-size') && !readInlineStyleProp(el, 'font-size')) return;
         output.push({
           element_id: el.getAttribute('data-workbench-id'),
           kind: 'attributes',
-          attributes: { 'font-size': after.font_size === undefined ? el.getAttribute('font-size') : String(after.font_size) }
+          attributes: {
+            'font-size': after.font_size === undefined
+              ? (readInlineStyleProp(el, 'font-size') || el.getAttribute('font-size'))
+              : String(after.font_size)
+          }
         });
       });
     }
     if (before.font_weight !== after.font_weight) {
-      attributes['font-weight'] = after.font_weight === undefined ? base.getAttribute('font-weight') : String(after.font_weight);
-      base.querySelectorAll(':scope > tspan[font-weight]').forEach(el => {
+      attributes['font-weight'] = after.font_weight === undefined
+        ? (readInlineStyleProp(base, 'font-weight') || base.getAttribute('font-weight'))
+        : String(after.font_weight);
+      base.querySelectorAll(':scope > tspan').forEach(el => {
+        if (!el.hasAttribute('font-weight') && !readInlineStyleProp(el, 'font-weight')) return;
         output.push({
           element_id: el.getAttribute('data-workbench-id'),
           kind: 'attributes',
-          attributes: { 'font-weight': after.font_weight === undefined ? el.getAttribute('font-weight') : String(after.font_weight) }
+          attributes: {
+            'font-weight': after.font_weight === undefined
+              ? (readInlineStyleProp(el, 'font-weight') || el.getAttribute('font-weight'))
+              : String(after.font_weight)
+          }
         });
       });
     }
     if (before.fill !== after.fill) {
-      attributes.fill = after.fill === undefined ? base.getAttribute('fill') : String(after.fill);
-      base.querySelectorAll(':scope > tspan[fill]').forEach(el => {
+      attributes.fill = after.fill === undefined
+        ? (readInlineStyleProp(base, 'fill') || base.getAttribute('fill'))
+        : String(after.fill);
+      base.querySelectorAll(':scope > tspan').forEach(el => {
+        if (!el.hasAttribute('fill') && !readInlineStyleProp(el, 'fill')) return;
         output.push({
           element_id: el.getAttribute('data-workbench-id'),
           kind: 'attributes',
-          attributes: { fill: after.fill === undefined ? el.getAttribute('fill') : String(after.fill) }
+          attributes: {
+            fill: after.fill === undefined
+              ? (readInlineStyleProp(el, 'fill') || el.getAttribute('fill'))
+              : String(after.fill)
+          }
         });
       });
     }
@@ -314,6 +310,22 @@ function patchEdits(p, desired, acknowledged) {
         : String(after.preserve_aspect_ratio);
     }
     if (Object.keys(attributes).length) output.push({ element_id: id, kind: 'attributes', attributes });
+    const original = extractTextState(base);
+    const beforeText = before.text === undefined ? original.text : before.text;
+    const afterText = after.text === undefined ? original.text : after.text;
+    if (after.text_nodes || before.text_nodes) {
+      if (!after.text_nodes && after.text !== undefined) applyTextToDom(base, after.text, after.lines);
+      const nodes = after.text_nodes || svgTextNodes(base).nodes.map(({ element_id, slot, value }) => ({ element_id, slot, value }));
+      if (JSON.stringify(nodes) !== JSON.stringify(before.text_nodes)) output.push({ element_id: id, kind: 'text_nodes', nodes });
+    } else if (beforeText !== afterText || JSON.stringify(before.lines || null) !== JSON.stringify(after.lines || null)) {
+      const spans = [...base.querySelectorAll(':scope > tspan')];
+      const lines = Array.isArray(after.lines) ? after.lines : String(afterText).split('\n');
+      if (Array.isArray(after.lines) || spans.length > 0 || String(afterText).includes('\n')) {
+        output.push({ element_id: id, kind: 'text_lines', lines });
+      } else {
+        output.push({ element_id: id, kind: 'text', value: afterText });
+      }
+    }
   }
   return output;
 }
@@ -380,7 +392,6 @@ async function savePage(p) {
         if (!receipt.revision || receipt.page_key !== p.key) throw new Error('缺少页面版本保存回执');
         p.session_revision = p.session_revision || p.revision;
         p.revision = receipt.revision;
-        p.preview_pending = receipt.rendered !== true;
         s.saved_edits = pending.edits;
         s.saved_notes = pending.notes;
         s.pending_save = null;
@@ -554,21 +565,7 @@ async function retryAutosave() {
 async function mergeStoredPage(p, record) {
   if (pageDirty(p)) return false;
   p.svgMarkup = prepareStoredMarkup(p, record);
-  const svg = new DOMParser().parseFromString(p.svgMarkup, 'image/svg+xml').documentElement;
-  p.assets = [svg, ...svg.querySelectorAll('*')].flatMap((el, i) => {
-    if (el.localName !== 'image' || !el.getAttribute('data-project-rel')) return [];
-    const key = el.getAttribute('data-asset-key') || el.getAttribute('data-orig-id') || 'image_' + i;
-    const rel = el.getAttribute('data-project-rel'), version = el.getAttribute('data-project-ver') || '';
-    return [{
-      asset_key: key, path: rel, version,
-      width: Number(el.getAttribute('width') || 1), height: Number(el.getAttribute('height') || 1),
-      fit: (el.getAttribute('preserveAspectRatio') || '').includes('slice') ? 'cover' : 'contain'
-    }];
-  });
   p.revision = record.revision;
-  p.svg_path = record.svg_path;
-  p.human_text_ledger = record.human_text_ledger;
-  p.human_asset_ledger = record.human_asset_ledger;
   p.session_revision = null;
   p.history = record.history || [];
   p.parent = record.parent;
@@ -639,10 +636,8 @@ async function syncFromHost(force) {
     const head = await workbenchCommand({ op: 'state' });
     renderLeaseState(head.session_lease || null);
     if (typeof syncDirtyProtectedSlots === 'function') syncDirtyProtectedSlots(head.theme_visual_audit);
-    if (head.template?.template_id && typeof galleryData !== 'undefined') {
-      galleryData.applied_template_id = head.template.template_id;
-      for (const t of galleryData.templates || []) t.applied = t.template_id === head.template.template_id;
-    }
+    const hostThemeId = head.theme?.theme_id || head.template?.theme_id || head.template?.template_id;
+    if (hostThemeId && typeof syncAppliedTheme === 'function') syncAppliedTheme(hostThemeId);
     const collectionChanged = head.order.length !== data.pages.length || head.order.some(key => !state[key]);
     if (collectionChanged) {
       if (inlineEditorState) {
@@ -660,10 +655,10 @@ async function syncFromHost(force) {
       for (const key of head.order) {
         if (state[key]) continue;
         const p = {
-          key, title: head.pages[key].title || key, assets: [], notes: '', history: [],
+          key, title: head.pages[key].title || key, notes: '', history: [],
           layout_id: head.pages[key].layout_id || '',
-          png: '_internal/preview/pages/' + key + '.png', svg: 'slides/' + key + '.svg',
-          version: head.pages[key].revision, preview_pending: true
+          png: '_internal/preview/pages/' + key + '.png',
+          version: head.pages[key].revision
         };
         state[key] = initialPageState(p);
         data.pages.push(p);
@@ -764,7 +759,6 @@ function draftPayload(pages) {
   return {
     review_id: data.review_id, feedback_schema: 2, page_order: [...pageOrder],
     at: new Date().toISOString(), pages: pages || out,
-    staged_template: stagedTemplate,
     panel_collapsed: panelCollapsed,
     notification_failures: Object.values(feedbackTasks).filter(t => t.notification_failed).map(t => t.task_id),
     replace_batch: lastReplaceBatch,
@@ -880,7 +874,6 @@ async function restoreDraft() {
   });
   pendingDispatch = draft.pending_dispatch || null;
   orderCommand = draft.order_command || null;
-  if (typeof draft.staged_template === 'string' && draft.staged_template) stagedTemplate = draft.staged_template;
   lastReplaceBatch = draft.replace_batch || null;
   $('#undoReplace').disabled = !lastReplaceBatch;
   panelCollapsed = !!draft.panel_collapsed;
@@ -962,9 +955,18 @@ async function exportWorkbench() {
     const cmdDetails = $('#exportCommandDetails');
     if (review.transport === 'postMessage') {
       try {
+        const wakeEvent = {
+          event: 'export',
+          project: data.project || '',
+          unit: 'export',
+          snapshot_id: receipt.snapshot_id,
+          snapshot_path: receipt.path,
+          format: receipt.format || 'pptx',
+          pages: [...pageOrder],
+        };
         await review.wake({
-          unit: '输出',
-          text: '输出快照 ' + receipt.snapshot_id + ' 已持久保存。执行 ' + command + '。必须核验并消费此确切快照路径，不得新建快照或读取变化中的当前页；无需页面批准或反馈任务。'
+          ...wakeEvent,
+          text: 'planners-board event=export ' + JSON.stringify(wakeEvent),
         });
         $('#exportState').textContent = '快照已固定 · 已通知助手开始导出';
         if (cmdDetails) cmdDetails.open = false;

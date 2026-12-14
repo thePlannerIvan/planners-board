@@ -34,16 +34,25 @@ def _run_cli(*args, cwd=None):
 
 def _create_two_page_project(root):
     proj = Path(root) / "board-proj"
-    md = Path(root) / "deck.md"
-    md.write_text(
-        "# Commercial Board\n\n## Alpha Slide\n\nAlpha core claim.\n\n## Omega Slide\n\nOmega core claim.\n",
+    pages_json = Path(root) / "pages.json"
+    pages_json.write_text(
+        json.dumps(
+            {
+                "project": "Commercial Board",
+                "pages": [
+                    {"title": "Alpha Slide", "content": "Alpha core claim."},
+                    {"title": "Omega Slide", "content": "Omega core claim."},
+                ],
+            },
+            ensure_ascii=False,
+        ),
         encoding="utf-8",
     )
-    res = _run_cli("init", str(proj), "--source", str(md))
+    res = _run_cli("init", str(proj), "--source", str(pages_json))
     assert res.returncode == 0, res.stdout + res.stderr
 
     # Apply built-in Surface Grammar template pack so template/layout gallery has real packs
-    res_tpl = _run_cli("template", "apply", str(proj), "--template-id", "editorial-wireframe")
+    res_tpl = _run_cli("theme", "apply", str(proj), "--theme-id", "editorial-wireframe")
     assert res_tpl.returncode == 0, res_tpl.stdout + res_tpl.stderr
 
     # Add rich SVG elements (card rect, heading, multiline tspan, image) to p01 and p02
@@ -88,6 +97,7 @@ class ReviewSurfaceContractTests(unittest.TestCase):
             self.assertEqual(out["status"], "surface_ready")
             self.assertFalse(out["host_started"])
             self.assertEqual(out["command_backend"], "planners-board/1")
+            self.assertNotIn("feedback_path", out)
 
             surface_path = Path(out["surface"])
             self.assertTrue(surface_path.is_file())
@@ -100,9 +110,14 @@ class ReviewSurfaceContractTests(unittest.TestCase):
             self.assertEqual(doc["command_backend"], "planners-board/1")
             self.assertEqual(set(doc["capabilities"]), {"asset-upload", "draft", "command"})
             self.assertEqual(doc["entry"], "02_visual_review.html")
-            self.assertEqual(doc["feedback"], "feedback.json")
+            self.assertNotIn("feedback", doc)
             self.assertEqual(doc["draft"], "draft.json")
             self.assertEqual(doc["watch"], ["snapshot.json", "../store/head.json", "../store/session_lease.json"])
+            wake_text = doc["wake"]["text"]
+            self.assertIn("planners-board", wake_text)
+            self.assertIn("{unit}", wake_text)
+            for directive in ("读取持久任务", "只修改任务范围", "必须", "不得", "版式按参考处理"):
+                self.assertNotIn(directive, wake_text)
             self.assertTrue((surface_path.parent / "../store/head.json").resolve().is_file())
             self.assertTrue(review_surface.validate_surface(proj))
 
@@ -110,10 +125,39 @@ class ReviewSurfaceContractTests(unittest.TestCase):
             html = html_path.read_text(encoding="utf-8")
             self.assertEqual(html.count("{{REVIEW_BRIDGE}}"), 1)
             self.assertRegex(html, r"(?m)^\s*\{\{REVIEW_BRIDGE\}\}\s*$")
-            self.assertNotIn("template-select", html)
-            self.assertNotIn("templateDecisionSection", html)
-            self.assertNotIn("svg-workbench/1", html)
+            for dead_token in (
+                "template-select",
+                "templateDecisionSection",
+                "svg-workbench/1",
+                "stagedTemplate",
+                "staged_template",
+                "resetTemplateChoice",
+                "previousFeedback",
+                "feedback.json",
+                "decision: 'pass'",
+                "selected: p.selected",
+            ):
+                self.assertNotIn(dead_token, html, f"Dead token leaked into Workbench HTML: {dead_token}")
             self.assertIn("Planner's Board", html)
+
+            # Embedded initial payload is lean: zero unused ledger/asset/path clutter
+            data_match = re.search(r"const data=(\{.*?\});\nlet pageOrder=", html, re.S)
+            self.assertIsNotNone(data_match, "Expected embedded const data={...} payload in HTML")
+            embedded = json.loads(data_match.group(1))
+            for dead_root_key in ("snapshot", "workbench_root", "canvas"):
+                self.assertNotIn(dead_root_key, embedded, f"Unused root key in initial payload: {dead_root_key}")
+            self.assertTrue(embedded["pages"])
+            for page_item in embedded["pages"]:
+                for dead_page_key in (
+                    "human_text_ledger",
+                    "human_asset_ledger",
+                    "assets",
+                    "svg_path",
+                    "png_sha256",
+                    "preview_pending",
+                    "svg",
+                ):
+                    self.assertNotIn(dead_page_key, page_item, f"Unused page key in initial payload: {dead_page_key}")
 
             # Bridge is enhancement, not oxygen: render() runs before first await; no bare localStorage
             boot = html[html.index("(async function boot(){"):]
@@ -253,6 +297,7 @@ class WorkbenchChromiumParityTests(unittest.TestCase):
     def _open_dsh_mock_page(self):
         self.calls = []
         self.wakes = []
+        self.asset_reads = []
         self.server_draft = None
         context = self.browser.new_context(viewport={"width": 1440, "height": 950})
 
@@ -270,6 +315,7 @@ class WorkbenchChromiumParityTests(unittest.TestCase):
             return {"ok": True, "path": rel, "sha256": sha}
 
         def read_file_bytes(_source, rel):
+            self.asset_reads.append(rel)
             path = (self.proj / rel).resolve()
             return list(path.read_bytes()) if path.is_file() else []
 
@@ -554,21 +600,78 @@ class WorkbenchChromiumParityTests(unittest.TestCase):
             self.assertEqual(page.locator("#regionOverlay .canvas-region-badge").count(), 1)
             page.keyboard.press("Escape")
 
-            # Submit page feedback task -> durable task + wake
+            # Also verify element-selection comment (#commentElBtn) emits unified element_id
+            page.locator('#svgStageWrap rect[data-orig-id="card"]').click()
+            page.wait_for_selector("#microEditBar.contextual-active")
+            page.locator("#commentElBtn").click()
+            page.wait_for_selector("#regionDialog:not([hidden])")
+            page.locator("#regionNote").fill("Adjust card contrast")
+            page.locator("#regionSaveBtn").click()
+
+            # Submit page feedback task -> durable task + clean structured wake
             page.locator("#pageDispatch").click()
             page.wait_for_function("() => !dispatchBusy && state.p01.task !== null && Object.keys(feedbackTasks).length > 0")
             fb_call = [c for c in self.calls if c.get("op") == "feedback"][-1]
+            self.assertIs(fb_call.get("freeze_text"), False)
+            self.assertIs(fb_call["pages"]["p01"].get("freeze_text"), False)
             self.assertEqual(fb_call["pages"]["p01"]["rewrite_elements"], ["heading"])
-            self.assertEqual(fb_call["pages"]["p01"]["annotations"][0]["targets"][0]["review_id"], "heading")
-            self.assertTrue(self.wakes and "p01" in self.wakes[-1]["unit"])
+            self.assertEqual(fb_call["pages"]["p01"]["annotations"][0]["targets"][0]["element_id"], "heading")
+            self.assertNotIn("review_id", fb_call["pages"]["p01"]["annotations"][0]["targets"][0])
+            self.assertEqual(fb_call["pages"]["p01"]["annotations"][1]["targets"][0]["element_id"], "card")
+            self.assertNotIn("review_id", fb_call["pages"]["p01"]["annotations"][1]["targets"][0])
+            self.assertTrue(self.wakes)
+            task_wake = self.wakes[-1]
+            self.assertEqual(task_wake["event"], "task")
+            self.assertEqual(task_wake["unit"], "p01")
+            self.assertEqual(task_wake["scope"], "page")
+            self.assertEqual(task_wake["pages"], ["p01"])
+            self.assertTrue(str(task_wake["task_id"]).startswith("task_"))
+            for directive in ("读取持久任务", "只修改任务范围", "版式按参考处理", "必须", "不得"):
+                self.assertNotIn(directive, task_wake["text"])
 
-            # 2) Template/layout gallery drawer staging
+            # 2) Theme + Golden Layout live vector galleries & layout staging under DSH postMessage bridge
+            page.locator("#deckTemplateBtn").click()
+            page.wait_for_selector("#templateGalleryDialog[open]")
+            self.assertEqual(page.locator("#templateGalleryGrid .gallery-card .thumb svg.gallery-live-svg").count(), 3)
+            page.locator("#templateGalleryDialog .gallery-head .review-icon-button").click()
             page.locator("#pageLayoutBtn").click()
             page.wait_for_selector("#layoutGalleryPanel:not([hidden])")
-            self.assertGreater(page.locator("#layoutGalleryGrid .gallery-card").count(), 0)
+            self.assertEqual(page.locator("#layoutGalleryGrid .gallery-card .thumb svg.gallery-live-svg").count(), 6)
             page.locator("#layoutGalleryGrid .gallery-card").first.click()
             self.assertTrue(page.evaluate("() => Boolean(state.p01.layout_staged)"))
             page.locator("#layoutGalleryPanel .gallery-head .review-icon-button").click()
+            self.assertEqual([r for r in self.asset_reads if re.search(r"\.jpe?g$|template_gallery", str(r), re.I)], [])
+
+            # Pure Golden Layout change (empty feedback, zero annotations, zero rewrite_elements) emits explicit freeze_text=true
+            fb_before_layout = len([c for c in self.calls if c.get("op") == "feedback"])
+            page.locator("#pageDispatch").click()
+            page.wait_for_function("() => !dispatchBusy && state.p01.layout_staged === null && Boolean(state.p01.layout_requested)")
+            fb_after_layout = [c for c in self.calls if c.get("op") == "feedback"]
+            self.assertEqual(len(fb_after_layout), fb_before_layout + 1)
+            layout_fb_call = fb_after_layout[-1]
+            self.assertIs(layout_fb_call.get("freeze_text"), True, layout_fb_call)
+            self.assertIs(layout_fb_call["pages"]["p01"].get("freeze_text"), True, layout_fb_call)
+            self.assertTrue(layout_fb_call["pages"]["p01"].get("layout_id"), layout_fb_call)
+
+            # Mixed deck task: p01 pure layout-only (freeze_text=true) + p02 text feedback (freeze_text=false)
+            page.locator("#pageLayoutBtn").click()
+            page.wait_for_selector("#layoutGalleryPanel:not([hidden])")
+            page.locator("#layoutGalleryGrid .gallery-card").nth(1).click()
+            page.locator("#layoutGalleryPanel .gallery-head .review-icon-button").click()
+            page.locator('#rail button[data-key="p02"]').click()
+            page.locator("#feedback").fill("Rewrite p02 bullets")
+            page.locator("#deckDispatch").click()
+            page.wait_for_selector("#submitDialog[open]")
+            fb_before_deck = len([c for c in self.calls if c.get("op") == "feedback"])
+            page.locator("#submitBatchBtn").click()
+            page.wait_for_function("() => !dispatchBusy && !document.querySelector('#submitDialog').open")
+            fb_after_deck = [c for c in self.calls if c.get("op") == "feedback"]
+            self.assertEqual(len(fb_after_deck), fb_before_deck + 1)
+            deck_fb_call = fb_after_deck[-1]
+            self.assertIs(deck_fb_call.get("freeze_text"), False, deck_fb_call)
+            self.assertIs(deck_fb_call["pages"]["p01"].get("freeze_text"), True, deck_fb_call)
+            self.assertIs(deck_fb_call["pages"]["p02"].get("freeze_text"), False, deck_fb_call)
+            page.locator('#rail button[data-key="p01"]').click()
 
             # 3) Version history readable labels, readonly preview, and restore
             rev1 = self.get_page(self.proj, "p01")["revision"]
@@ -627,6 +730,21 @@ class WorkbenchChromiumParityTests(unittest.TestCase):
             page.mouse.up()
             self.assertTrue(page.evaluate("() => flushWorkbench()"))
             self.assertEqual(self.commit(self.proj, {"op": "state"})["order"], ["p02", "p01"])
+
+            # 6) Export snapshot emits clean structured wake payload free of imperative directives
+            wakes_before_export = len(self.wakes)
+            page.locator("#exportOutput").click()
+            page.wait_for_selector("#exportDialog[open]")
+            self.assertGreater(len(self.wakes), wakes_before_export)
+            export_wake = self.wakes[-1]
+            self.assertEqual(export_wake["event"], "export")
+            self.assertEqual(export_wake["unit"], "export")
+            self.assertTrue(str(export_wake["snapshot_id"]).startswith("snap_"))
+            self.assertTrue(Path(export_wake["snapshot_path"]).is_file())
+            self.assertEqual(export_wake["pages"], ["p02", "p01"])
+            for directive in ("必须核验", "不得新建", "无需页面批准", "执行 "):
+                self.assertNotIn(directive, export_wake["text"])
+            page.locator("#exportDialog").get_by_text("返回", exact=True).click()
             self.assertEqual(self.errors, [])
         finally:
             context.close()
@@ -654,7 +772,7 @@ class WorkbenchChromiumParityTests(unittest.TestCase):
                 os.environ["PLANNERS_REVIEW_SKILL_ROOTS"] = old_roots
 
     def test_instant_reskin_zero_llm_dirty_slot_protection_and_antigravity_wait_wakeup(self):
-        # Add a real anchored diagram slot with ellipse apex into p01
+        # Add a real anchored diagram slot with hub ellipse + leaf rect into p01 (2-axis contract)
         spec_file = Path(self.tmp.name) / "slot_arch.json"
         spec_file.write_text(
             json.dumps(
@@ -663,10 +781,10 @@ class WorkbenchChromiumParityTests(unittest.TestCase):
                     "engine": "diagram",
                     "mode": "anchored",
                     "nodes": [
-                        {"id": "apex", "role": "apex", "shape": "ellipse", "cx": 960, "cy": 540, "w": 420, "h": 110, "label": "Hub Core"},
+                        {"id": "hub_core", "role": "hub", "shape": "ellipse", "cx": 960, "cy": 540, "w": 420, "h": 110, "label": "Hub Core"},
                         {"id": "leaf", "role": "node", "shape": "rect", "cx": 960, "cy": 820, "w": 360, "h": 96, "label": "Leaf Node"},
                     ],
-                    "edges": [{"from": "apex", "to": "leaf", "label": "Link"}],
+                    "edges": [{"from": "hub_core", "to": "leaf", "label": "Link"}],
                 }
             ),
             encoding="utf-8",
@@ -680,6 +798,8 @@ class WorkbenchChromiumParityTests(unittest.TestCase):
         page = context.new_page()
         page.set_default_timeout(8000)
         page.on("pageerror", lambda err: self.errors.append(str(err)))
+        requested_urls = []
+        page.on("request", lambda req: requested_urls.append(req.url))
         wait_proc = None
         try:
             page.goto(host["url"])
@@ -698,18 +818,68 @@ class WorkbenchChromiumParityTests(unittest.TestCase):
             )
             page.wait_for_function("() => document.querySelector('#leaseState').textContent.includes('sess_bro')")
 
-            # Click Theme button -> zero dedicated audit button/banner; clicking soft-bento runs Instant Reskin
+            # Open Golden Layout gallery -> renders 6 crisp live vector SVGs matching active editorial-wireframe tokens
+            page.locator("#pageLayoutBtn").click()
+            page.wait_for_selector("#layoutGalleryPanel:not([hidden])")
+            layout_svgs_before = page.evaluate(
+                """() => [...document.querySelectorAll('#layoutGalleryGrid .gallery-card .thumb svg.gallery-live-svg')].map(svg => ({
+                    theme: svg.dataset.themeId || '',
+                    layout: svg.dataset.layoutId || '',
+                    bg: svg.querySelector('rect')?.getAttribute('fill') || '',
+                    hasVar: svg.outerHTML.includes('var(--')
+                }))"""
+            )
+            self.assertEqual(len(layout_svgs_before), 6)
+            self.assertTrue(all(x["theme"] == "editorial-wireframe" for x in layout_svgs_before), layout_svgs_before)
+            self.assertTrue(all(x["bg"].upper() == "#F7F7F5" for x in layout_svgs_before), layout_svgs_before)
+            self.assertTrue(all(not x["hasVar"] for x in layout_svgs_before), layout_svgs_before)
+
+            # Click Theme button -> zero dedicated audit button/banner; every Theme card renders crisp live vector SVG
             page.locator("#deckTemplateBtn").click()
             page.wait_for_selector("#templateGalleryDialog[open]")
             body_text = page.locator("body").inner_text()
             self.assertNotIn("换肤视觉兜底", body_text)
+            theme_svgs = page.evaluate(
+                """() => [...document.querySelectorAll('#templateGalleryGrid .gallery-card .thumb svg.gallery-live-svg')].map(svg => ({
+                    theme: svg.dataset.themeId || '',
+                    bg: (svg.querySelector('rect')?.getAttribute('fill') || '').toUpperCase(),
+                    hasVar: svg.outerHTML.includes('var(--')
+                }))"""
+            )
+            self.assertEqual(
+                {x["theme"]: x["bg"] for x in theme_svgs},
+                {"editorial-wireframe": "#F7F7F5", "soft-bento": "#F2F4F8", "dark-cockpit": "#0C0D11"},
+            )
+            self.assertTrue(all(not x["hasVar"] for x in theme_svgs))
+
+            # Clicking soft-bento runs Instant Reskin -> updates Theme active state AND live Golden Layout gallery styling
             page.locator('#templateGalleryGrid .gallery-card', has_text="柔润 Bento").click()
             page.wait_for_function("() => !document.querySelector('#templateGalleryDialog').open")
             page.wait_for_function(
                 "() => document.querySelector('#svgStageWrap g[data-slot-id=\"browser_arch\"]')?.getAttribute('data-theme') === 'soft-bento'"
             )
-            # Clean slot transformed from ellipse to rect pill, zero feedback tasks created
-            self.assertEqual(page.locator('#svgStageWrap g[data-slot-id="browser_arch"] ellipse').count(), 0)
+            # Clean slot preserves declared <ellipse> (no silent mutation!) and leaf <rect> picks up soft-bento tokens
+            self.assertEqual(page.locator('#svgStageWrap g[data-slot-id="browser_arch"] ellipse').count(), 1)
+            leaf_attrs = page.evaluate(
+                """() => {
+                    const rect = document.querySelector('#svgStageWrap g[data-slot-id="browser_arch"] rect');
+                    return rect ? { rx: rect.getAttribute('rx'), stroke: rect.getAttribute('stroke') } : null;
+                }"""
+            )
+            self.assertIsNotNone(leaf_attrs)
+            self.assertAlmostEqual(float(leaf_attrs["rx"]), 18.0)
+            self.assertEqual(leaf_attrs["stroke"], "none")
+            # Open Golden Layout gallery already synced live to soft-bento tokens!
+            layout_svgs_bento = page.evaluate(
+                """() => [...document.querySelectorAll('#layoutGalleryGrid .gallery-card .thumb svg.gallery-live-svg')].map(svg => ({
+                    theme: svg.dataset.themeId || '',
+                    bg: (svg.querySelector('rect')?.getAttribute('fill') || '').toUpperCase()
+                }))"""
+            )
+            self.assertEqual(len(layout_svgs_bento), 6)
+            self.assertTrue(all(x["theme"] == "soft-bento" and x["bg"] == "#F2F4F8" for x in layout_svgs_bento), layout_svgs_bento)
+            page.locator("#layoutGalleryPanel .gallery-head .review-icon-button").click()
+
             st_after = self.commit(self.proj, {"op": "state"})
             self.assertEqual(st_after["tasks"], {})
             self.assertTrue(st_after["theme_visual_audit"]["pending"])
@@ -728,10 +898,32 @@ class WorkbenchChromiumParityTests(unittest.TestCase):
 
             page.locator("#deckTemplateBtn").click()
             page.wait_for_selector("#templateGalleryDialog[open]")
+            self.assertTrue(
+                page.locator('#templateGalleryGrid .gallery-card.selected', has_text="柔润 Bento").is_visible()
+            )
             page.locator('#templateGalleryGrid .gallery-card', has_text="暗色座舱").click()
             page.wait_for_function("() => !document.querySelector('#templateGalleryDialog').open")
             page.wait_for_function("() => document.querySelector('#message').textContent.includes('已保护 1 个手改插槽')")
             self.assertIn("Manual Locked Hub", page.locator('#svgStageWrap g[data-slot-id="browser_arch"]').text_content())
+
+            # Verify dark-cockpit live layout gallery preview & dark UI mode with zero page errors
+            page.evaluate("() => document.body.setAttribute('data-ds-dark-theme', '')")
+            page.locator("#pageLayoutBtn").click()
+            page.wait_for_selector("#layoutGalleryPanel:not([hidden])")
+            layout_svgs_dark = page.evaluate(
+                """() => [...document.querySelectorAll('#layoutGalleryGrid .gallery-card .thumb svg.gallery-live-svg')].map(svg => ({
+                    theme: svg.dataset.themeId || '',
+                    bg: (svg.querySelector('rect')?.getAttribute('fill') || '').toUpperCase()
+                }))"""
+            )
+            self.assertEqual(len(layout_svgs_dark), 6)
+            self.assertTrue(all(x["theme"] == "dark-cockpit" and x["bg"] == "#0C0D11" for x in layout_svgs_dark), layout_svgs_dark)
+            page.locator("#layoutGalleryPanel .gallery-head .review-icon-button").click()
+            page.evaluate("() => document.body.removeAttribute('data-ds-dark-theme')")
+
+            # Zero requests for static .jpg / .jpeg layout previews across entire session!
+            jpg_requests = [u for u in requested_urls if re.search(r"\.jpe?g(?:$|[?#])|template_gallery", u, re.I)]
+            self.assertEqual(jpg_requests, [], f"Unexpected static JPEG gallery requests: {jpg_requests}")
 
             # Reload page -> dirty protected slots state persists and opt-in force recompile works after reload
             page.reload()
@@ -854,6 +1046,218 @@ class WorkbenchChromiumParityTests(unittest.TestCase):
             page.evaluate("() => window.__changedCallbacks.forEach(fn => fn())")
             page.wait_for_function("() => document.querySelectorAll('#rail button').length === 2 && !!document.querySelector('#rail button[data-key=\"p03\"]')")
             self.assertEqual(page.locator('#rail button[data-key="p02"]').count(), 0)
+            self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    def test_multiline_tspan_spacing_parity_and_inline_style_edit_persistence(self):
+        # Craft p01 with inline style="", y-positioned tspans, var(--size-h2), and fractional font-size
+        (self.proj / "slides" / "p01.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">'
+            '<defs><style data-surface-grammar="true">:root { --ink: #141414; --size-h2: 28px; }</style></defs>'
+            '<rect id="bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>'
+            '<text id="styled_copy" x="120" y="180" font-family="PingFang SC" '
+            'style="fill: #111111; font-size: 36px; font-weight: 400; letter-spacing: 0.04em;">Styled Copy</text>'
+            '<text id="y_multi" x="120" y="340" font-size="24" font-family="PingFang SC" fill="#334155">'
+            '<tspan x="120" y="340">Row A</tspan><tspan x="120" y="386">Row B</tspan>'
+            '</text>'
+            '<text id="var_fs" x="760" y="180" font-family="PingFang SC" font-size="var(--size-h2)" fill="var(--ink)">Token Size</text>'
+            '<text id="frac_fs" x="760" y="340" font-family="PingFang SC" font-size="22.5" fill="#141414">Fractional Font</text>'
+            '<text id="page_num" data-role="chrome" x="1840" y="1040" text-anchor="end" font-size="16" font-family="PingFang SC" fill="#9CA3AF">01 / 02</text>'
+            "</svg>\n",
+            encoding="utf-8",
+        )
+        res_commit = _run_cli("commit", "--root", str(self.proj), "--page", "p01")
+        self.assertEqual(res_commit.returncode, 0, res_commit.stdout + res_commit.stderr)
+
+        host = self._start_local_host_for(self.proj)
+        context = self.browser.new_context(viewport={"width": 1440, "height": 950})
+        page = context.new_page()
+        page.set_default_timeout(8000)
+        page.on("pageerror", lambda err: self.errors.append(str(err)))
+        try:
+            page.goto(host["url"])
+            page.wait_for_function("typeof canCommand!=='undefined'&&canCommand&&recoveryReady&&workbenchReady")
+            page.wait_for_function("document.querySelector('#svgStageWrap svg')!==null")
+
+            def _live_dys(orig_id):
+                return page.evaluate(
+                    """id => [...document.querySelectorAll(`#svgStageWrap text[data-orig-id="${id}"] > tspan`)]
+                        .map(t => t.getAttribute('dy'))""",
+                    orig_id,
+                )
+
+            def _saved_dys(orig_id):
+                tree = ET.fromstring(self.get_page(self.proj, "p01")["svg"])
+                el = next(n for n in tree.iter() if n.get("id") == orig_id)
+                return [c.get("dy") for c in list(el) if c.tag.split("}")[-1] == "tspan"]
+
+            # 1) Inline style font-size: 36px -> Shift+Enter yields dy ["0", "48.6"]
+            page.locator('#svgStageWrap text[data-orig-id="styled_copy"]').dblclick()
+            ed = page.locator("#inlineCanvasEditor")
+            page.wait_for_selector("#inlineCanvasEditor:not([hidden])")
+            ed.press("End")
+            ed.press("Shift+Enter")
+            ed.type("Line 2")
+            ed.press("Enter")
+            live_styled = _live_dys("styled_copy")
+
+            # 2) y-positioned tspans (386 - 340 = 46) -> Shift+Enter yields 3rd tspan dy="46"
+            page.locator('#svgStageWrap text[data-orig-id="y_multi"] tspan').first.dblclick()
+            page.wait_for_selector("#inlineCanvasEditor:not([hidden])")
+            ed.press("End")
+            ed.press("Shift+Enter")
+            ed.type("Row C")
+            ed.press("Enter")
+            live_y = _live_dys("y_multi")
+
+            # 3) CSS token font-size="var(--size-h2)" (28px * 1.35 = 37.8) -> dy ["0", "37.8"]
+            page.locator('#svgStageWrap text[data-orig-id="var_fs"]').dblclick()
+            page.wait_for_selector("#inlineCanvasEditor:not([hidden])")
+            ed.press("End")
+            ed.press("Shift+Enter")
+            ed.type("Token Line 2")
+            ed.press("Enter")
+            live_var = _live_dys("var_fs")
+
+            # 4) Fractional font-size="22.5" (22.5 * 1.35 = 30.38) -> dy ["0", "30.38"]
+            page.locator('#svgStageWrap text[data-orig-id="frac_fs"]').dblclick()
+            page.wait_for_selector("#inlineCanvasEditor:not([hidden])")
+            ed.press("End")
+            ed.press("Shift+Enter")
+            ed.type("Frac Line 2")
+            ed.press("Enter")
+            live_frac = _live_dys("frac_fs")
+
+            self.assertEqual(live_styled, ["0", "48.6"])
+            self.assertEqual(live_y[-1], "46")
+            self.assertEqual(live_var, ["0", "37.8"])
+            self.assertEqual(live_frac, ["0", "30.38"])
+
+            self.assertTrue(page.evaluate("() => flushWorkbench()"))
+
+            self.assertEqual(_saved_dys("styled_copy"), live_styled)
+            self.assertEqual(_saved_dys("y_multi"), live_y)
+            self.assertEqual(_saved_dys("var_fs"), live_var)
+            self.assertEqual(_saved_dys("frac_fs"), live_frac)
+
+            # Reload page and verify live DOM spacing matches identically after persistence roundtrip
+            page.reload()
+            page.wait_for_function("typeof canCommand!=='undefined'&&canCommand&&recoveryReady&&workbenchReady")
+            page.wait_for_function("document.querySelector('#svgStageWrap svg')!==null")
+            self.assertEqual(_live_dys("styled_copy"), live_styled)
+            self.assertEqual(_live_dys("y_multi"), live_y)
+            self.assertEqual(_live_dys("var_fs"), live_var)
+            self.assertEqual(_live_dys("frac_fs"), live_frac)
+
+            # 5) Edit fill, font-size, and font-weight on element carrying inline style="..."
+            page.locator('#svgStageWrap text[data-orig-id="styled_copy"] tspan').first.click()
+            page.wait_for_selector("#microEditBar.contextual-active")
+            page.locator("#fontSizeLabel").fill("44")
+            page.locator("#fontSizeLabel").press("Enter")
+            page.locator("#fontBoldBtn").click()
+            page.locator("#textColorBtn").click()
+            page.wait_for_selector("#colorPalettePopover:not([hidden])")
+            page.locator('#colorPalettePopover button[title="#B8292F"]').click()
+
+            live_style_state = page.evaluate(
+                """() => {
+                    const el = document.querySelector('#svgStageWrap text[data-orig-id="styled_copy"]');
+                    const cs = getComputedStyle(el);
+                    return {
+                        fill: el.getAttribute('fill'),
+                        fontSize: el.getAttribute('font-size'),
+                        fontWeight: el.getAttribute('font-weight'),
+                        style: el.getAttribute('style') || '',
+                        computedFill: cs.fill,
+                        computedFontSize: cs.fontSize,
+                        computedFontWeight: cs.fontWeight,
+                    };
+                }"""
+            )
+            self.assertEqual(live_style_state["fill"], "#B8292F")
+            self.assertEqual(live_style_state["fontSize"], "44")
+            self.assertEqual(live_style_state["fontWeight"], "700")
+            self.assertNotIn("fill", live_style_state["style"].lower())
+            self.assertNotIn("font-size", live_style_state["style"].lower())
+            self.assertNotIn("font-weight", live_style_state["style"].lower())
+            self.assertIn("letter-spacing", live_style_state["style"].lower())
+            self.assertEqual(live_style_state["computedFill"], "rgb(184, 41, 47)")
+            self.assertEqual(live_style_state["computedFontSize"], "44px")
+            self.assertEqual(live_style_state["computedFontWeight"], "700")
+
+            self.assertTrue(page.evaluate("() => flushWorkbench()"))
+
+            # Verify saved SVG stripped conflicting inline style keys while keeping letter-spacing
+            saved_tree = ET.fromstring(self.get_page(self.proj, "p01")["svg"])
+            saved_styled = next(n for n in saved_tree.iter() if n.get("id") == "styled_copy")
+            self.assertEqual(saved_styled.get("fill"), "#B8292F")
+            self.assertEqual(saved_styled.get("font-size"), "44")
+            self.assertEqual(saved_styled.get("font-weight"), "700")
+            saved_inline_style = (saved_styled.get("style") or "").lower()
+            self.assertNotIn("fill", saved_inline_style)
+            self.assertNotIn("font-size", saved_inline_style)
+            self.assertNotIn("font-weight", saved_inline_style)
+            self.assertIn("letter-spacing", saved_inline_style)
+
+            # Reload page and confirm color/font-size/font-weight persist visually without reverting
+            page.reload()
+            page.wait_for_function("typeof canCommand!=='undefined'&&canCommand&&recoveryReady&&workbenchReady")
+            page.wait_for_function("document.querySelector('#svgStageWrap svg')!==null")
+            reloaded_style_state = page.evaluate(
+                """() => {
+                    const el = document.querySelector('#svgStageWrap text[data-orig-id="styled_copy"]');
+                    const cs = getComputedStyle(el);
+                    return {
+                        fill: el.getAttribute('fill'),
+                        fontSize: el.getAttribute('font-size'),
+                        fontWeight: el.getAttribute('font-weight'),
+                        computedFill: cs.fill,
+                        computedFontSize: cs.fontSize,
+                        computedFontWeight: cs.fontWeight,
+                    };
+                }"""
+            )
+            self.assertEqual(reloaded_style_state["fill"], "#B8292F")
+            self.assertEqual(reloaded_style_state["fontSize"], "44")
+            self.assertEqual(reloaded_style_state["fontWeight"], "700")
+            self.assertEqual(reloaded_style_state["computedFill"], "rgb(184, 41, 47)")
+            self.assertEqual(reloaded_style_state["computedFontSize"], "44px")
+            self.assertEqual(reloaded_style_state["computedFontWeight"], "700")
+
+            # Verify check + PPTX + PDF export carry the persisted style edits cleanly
+            chk = _run_cli("check", str(self.proj), "--pages", "p01", "--summary")
+            self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+            exp_pptx = _run_cli("export", str(self.proj), "--format", "pptx")
+            self.assertEqual(exp_pptx.returncode, 0, exp_pptx.stdout + exp_pptx.stderr)
+            from pptx import Presentation
+            prs = Presentation(json.loads(exp_pptx.stdout)["output_path"])
+            matched_run = None
+            for shape in prs.slides[0].shapes:
+                if not shape.has_text_frame:
+                    continue
+                for para in shape.text_frame.paragraphs:
+                    for run in para.runs:
+                        if "Styled Copy" in run.text:
+                            matched_run = run
+            self.assertIsNotNone(matched_run, "Expected Styled Copy run in exported PPTX")
+            self.assertTrue(matched_run.font.bold)
+            self.assertEqual(str(matched_run.font.color.rgb), "B8292F")
+
+            exp_pdf = _run_cli("export", str(self.proj), "--format", "pdf")
+            self.assertEqual(exp_pdf.returncode, 0, exp_pdf.stdout + exp_pdf.stderr)
+            pdf_out = Path(json.loads(exp_pdf.stdout)["pdf_output_path"])
+            self.assertTrue(pdf_out.is_file() and pdf_out.stat().st_size > 1000)
+            import fitz
+            with fitz.open(str(pdf_out)) as pdf_doc:
+                styled_spans = []
+                for blk in pdf_doc[0].get_text("dict").get("blocks", []):
+                    for ln in blk.get("lines", []):
+                        line_text = "".join(sp.get("text", "") for sp in ln.get("spans", []))
+                        if "Styled" in line_text:
+                            styled_spans.extend(ln.get("spans", []))
+            self.assertTrue(styled_spans, "Expected Styled Copy text in exported PDF")
+            self.assertTrue(any(sp.get("color") == 0xB8292F for sp in styled_spans), styled_spans)
             self.assertEqual(self.errors, [])
         finally:
             context.close()

@@ -143,7 +143,7 @@ function hitTestSvgElements(normRect) {
     }
     if (intersected) {
       const snippet = tag === 'text' ? (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 32) : '';
-      hits.push({ review_id: rid, tag, text: snippet });
+      hits.push({ element_id: rid, tag, text: snippet });
     }
   });
   return { targets: hits.slice(0, 24), summary: summarizeTargets(hits) };
@@ -328,14 +328,15 @@ function collectRewriteElementIds(targets) {
   const ids = new Set();
   for (const item of targets || []) {
     if (item.tag !== 'text') continue;
-    const target = findSvgEl(item.review_id);
+    const targetId = item.element_id || item.review_id;
+    const target = findSvgEl(targetId);
     if (target) {
       for (const el of [target, ...target.querySelectorAll('[data-review-id]')]) {
         const rid = el.getAttribute('data-review-id');
         if (rid) ids.add(rid);
       }
-    } else if (item.review_id) {
-      ids.add(item.review_id);
+    } else if (targetId) {
+      ids.add(targetId);
     }
   }
   return [...ids];

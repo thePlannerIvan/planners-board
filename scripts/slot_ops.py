@@ -18,7 +18,7 @@ from board_store import CONTENT_REL, StoreError, VIEW, atomic, load  # noqa: E40
 from lib.canvas_frame import project_frame  # noqa: E402
 from lib.common import assert_written_artifact, node_binary, sha256_bytes  # noqa: E402
 from lib.svg_style_inline import upsert_root_theme_style  # noqa: E402
-from template_ops import DEFAULT_LIBRARY_DIR, parse_tokens_css  # noqa: E402
+from template_ops import DEFAULT_THEMES_DIR, parse_tokens_css, resolve_project_tokens_path  # noqa: E402
 
 SVG_NS = "http://www.w3.org/2000/svg"
 XLINK_NS = "http://www.w3.org/1999/xlink"
@@ -100,36 +100,42 @@ def compute_slot_inner_hash(g_elem):
 
 
 def resolve_theme_path(project_dir=None, theme_arg=None):
-    """Resolve active tokens.css path from --theme, project template_pack, or built-in fallback."""
+    """Resolve active tokens.css path from --theme, project theme (with legacy fallback), or built-in default."""
     if theme_arg:
         candidate = Path(theme_arg).expanduser()
         if candidate.is_file():
             return candidate.resolve()
-        builtin = DEFAULT_LIBRARY_DIR / str(theme_arg).strip() / "tokens.css"
+        builtin = DEFAULT_THEMES_DIR / str(theme_arg).strip() / "tokens.css"
         if builtin.is_file():
             return builtin.resolve()
         raise StoreError("missing_theme", f"Theme tokens.css not found: {theme_arg}", theme=str(theme_arg))
 
     if project_dir:
-        pack_tokens = Path(project_dir).resolve() / "_internal" / "template_pack" / "tokens.css"
-        if pack_tokens.is_file():
-            return pack_tokens
+        project_tokens = resolve_project_tokens_path(project_dir)
+        if project_tokens is not None:
+            return project_tokens
 
-    fallback = DEFAULT_LIBRARY_DIR / "editorial-wireframe" / "tokens.css"
+    fallback = DEFAULT_THEMES_DIR / "editorial-wireframe" / "tokens.css"
     if not fallback.is_file():
         raise StoreError("missing_theme", f"Fallback theme not found: {fallback}")
     return fallback.resolve()
 
 
-def _resolve_density_mode(project_dir, page_key, explicit_mode):
+def _resolve_density_mode(project_dir, page_key, explicit_mode, *, spec_obj=None, theme_tokens=None):
     if explicit_mode in ("读", "讲"):
         return explicit_mode
+    spec_density = (spec_obj or {}).get("density")
+    if spec_density in ("读", "讲"):
+        return spec_density
     if project_dir and page_key:
         content = load(Path(project_dir) / CONTENT_REL, {}) or {}
         for page in content.get("pages", []):
             if isinstance(page, dict) and page.get("page_key") == page_key:
                 if page.get("mode") in ("读", "讲"):
                     return page["mode"]
+    theme_density = str((theme_tokens or {}).get("density-default") or "").strip().strip("'\"")
+    if theme_density in ("读", "讲"):
+        return theme_density
     return "读"
 
 
@@ -204,7 +210,7 @@ def compile_slot(
     tokens_css_text = theme_path.read_text(encoding="utf-8")
     theme_tokens = parse_tokens_css(tokens_css_text)
     theme_name = theme_tokens.get("theme-name") or theme_path.parent.name
-    density_mode = _resolve_density_mode(project, page_key, mode)
+    density_mode = _resolve_density_mode(project, page_key, mode, spec_obj=spec_obj, theme_tokens=theme_tokens)
 
     try:
         node_bin = node_binary()
@@ -287,7 +293,7 @@ def compile_slot(
         assert_written_artifact(slide_path, "svg")
 
     if project is not None and page_key:
-        _mirror_slot_spec(project, page_key, slot_id, engine, density_mode, spec_obj)
+        _mirror_slot_spec(project, page_key, slot_id, engine, mode, spec_obj)
 
     return {
         "ok": True,
@@ -309,12 +315,12 @@ def _slot_mirror_path(project_dir, page_key, slot_id):
     return Path(project_dir).resolve() / SLOT_SPECS_REL / str(page_key) / f"{safe_slot}.json"
 
 
-def _mirror_slot_spec(project_dir, page_key, slot_id, engine, mode, spec_obj):
+def _mirror_slot_spec(project_dir, page_key, slot_id, engine, explicit_mode, spec_obj):
     mirror_path = _slot_mirror_path(project_dir, page_key, slot_id)
     payload = {
         "slot_id": str(slot_id),
         "engine": str(engine),
-        "mode": str(mode or "读"),
+        "mode": explicit_mode if explicit_mode in ("读", "讲") else None,
         "spec": spec_obj,
     }
     atomic(mirror_path, (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
@@ -346,6 +352,11 @@ def recompile_slide_slots(project_dir, page_key, slide_root, theme_arg=None, *, 
                 continue
             targets.append((parent, idx, child, sid))
 
+    theme_tokens = None
+    if targets:
+        resolved_theme_path = resolve_theme_path(project, theme_arg)
+        theme_tokens = parse_tokens_css(resolved_theme_path.read_text(encoding="utf-8"))
+
     for parent, idx, elem, sid in targets:
         record = _mirrored_slot_record(project, page_key, sid)
         if not record:
@@ -358,7 +369,14 @@ def recompile_slide_slots(project_dir, page_key, slide_root, theme_arg=None, *, 
             continue
 
         engine = record.get("engine") or elem.get("data-slot-engine") or "diagram"
-        mode = record.get("mode")
+        explicit_mode = record.get("mode") if record.get("mode") in ("读", "讲") else None
+        mode = _resolve_density_mode(
+            project,
+            page_key,
+            explicit_mode,
+            spec_obj=record["spec"],
+            theme_tokens=theme_tokens,
+        )
         with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp_spec, tempfile.NamedTemporaryFile(
             suffix=".svg", delete=False
         ) as tmp_frag:

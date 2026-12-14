@@ -9,7 +9,10 @@ from lib.common import sha256_bytes
 ASSET_CONTRACT = "doc-assets/1"
 
 _FENCE_OPEN_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})(.*)$")
-_IMAGE_REF_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+(?:\"[^\"]*\"|'[^']*'))?\)")
+IMAGE_REF_RE = re.compile(
+    r'!\[((?:\\\]|[^\]])*)\]\((<[^>\r\n]+>|[^)\s]+)(?:\s+(?:"(?:\\"|[^"])*"|\'(?:\\\'|[^\'])*\'))?\)'
+)
+_IMAGE_REF_RE = IMAGE_REF_RE
 _NON_RELATIVE_RE = re.compile(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|/|\\|~)")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -59,38 +62,6 @@ def _is_fence_close(line_text, fence_char, fence_len):
     if not trimmed or trimmed[0] != fence_char:
         return False
     return len(trimmed) >= fence_len and all(ch == fence_char for ch in trimmed)
-
-
-def _strip_frontmatter_and_code_blocks(raw):
-    lines = [line.rstrip("\r") for line in raw.split("\n")]
-    if lines and lines[-1] == "" and raw.endswith("\n"):
-        lines.pop()
-    idx = 0
-    if len(lines) >= 2 and lines[0].strip() == "---":
-        for end_idx in range(1, len(lines)):
-            if lines[end_idx].strip() in ("---", "..."):
-                idx = end_idx + 1
-                break
-
-    active_lines = []
-    while idx < len(lines):
-        line = lines[idx]
-        fence_match = _FENCE_OPEN_RE.match(line)
-        if fence_match:
-            fence_seq = fence_match.group(1)
-            fence_char = fence_seq[0]
-            fence_len = len(fence_seq)
-            info = fence_match.group(2) or ""
-            if not (fence_char == "`" and "`" in info):
-                idx += 1
-                while idx < len(lines) and not _is_fence_close(lines[idx], fence_char, fence_len):
-                    idx += 1
-                if idx < len(lines):
-                    idx += 1
-                continue
-        active_lines.append(line)
-        idx += 1
-    return "\n".join(active_lines)
 
 
 def _blank_preserving_eol(line_text):

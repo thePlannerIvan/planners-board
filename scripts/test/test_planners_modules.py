@@ -131,6 +131,8 @@ class PlannersModulesResolverTests(unittest.TestCase):
             self.assertEqual(sym_res.returncode, 0, sym_res.stdout + sym_res.stderr)
             self.assertIn("✓ planners-fact-check →", sym_res.stdout)
             self.assertIn("✓ planners-review-core →", sym_res.stdout)
+            self.assertIn("planners-note（可选增强", sym_res.stdout)
+            self.assertEqual(planners_modules.CHECK_OPTIONAL_MODULES, ("planners-note",))
 
 
 if __name__ == "__main__":
