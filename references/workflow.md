@@ -6,7 +6,7 @@ CLI：`python3 "<B>/scripts/board.py" <subcmd>`。
 
 `init` 承接 `N >= 1`（默认 `1920×1080`，支持任意画幅），严格接受 4 类输入：
 
-- **受控逐页稿（`by-page.md`）**：须含 `contract: planners-doc/2` 与 `doc: by-page`；自动经 `planners-fact-check` 验真同目录 `fact-audit.json`（`fact-audit/1.1.0` 字节 SHA-256 一致且零阻断）与 `by-page.assets.json`（`doc-assets/1`），锁定 `copy_confirmed: true` 与源图。修订数字或事实限定时先经 `planners-fact-check` 复核上游稿，再跑 `sync-upstream <project>` 重绑基线并清理已删页。
+- **受控逐页稿（`by-page.md`）**：须含 `contract: planners-doc/2` 与 `doc: by-page`；自动经 `planners-fact-check` 验真同目录 `fact-audit.json`（`fact-audit/2.0.0` 字节 SHA-256 一致且零阻断），直接校验并归一化文中本地相对路径图片（目录内非空常规文件，零旁路清单），锁定 `copy_confirmed: true` 与源图；正文内联 `mermaid` 代码块由 `Text Guard` 自动排除基线比对并交由主题化 `Visual Slot` 重绘，页末 `>` 出处按语法规则自动排除标准 Callout（`> [!TYPE]`）。修订数字或事实限定时先经 `planners-fact-check` 复核上游稿，再跑 `sync-upstream <project>` 重绑基线并清理已删页。
 - **结构化清单（`pages.json`）**：非空 `pages` 数组（必填 `title`，可选 `content`/`mode`/`chapter`/`notes`/`source_assets`/`copy_confirmed`），原样入库。散乱 Markdown/Brief 对齐页纲整理为 `pages.json`；Word（`.docx`）先调 `/docx` 解包正文、表格与图片再整理 `pages.json`；多源调研建来源台账与事实核查委派 `planners-bypage`。
 - **平铺图片目录 / `--title`**：图集直接入库绑定初始页；`--title` 极速建单页。
 

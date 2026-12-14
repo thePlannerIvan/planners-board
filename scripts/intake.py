@@ -46,18 +46,22 @@ from lib.common import (
 )
 from lib.doc_assets import (
     IMAGE_REF_RE,
-    default_manifest_path,
     is_relative_asset_path,
     mask_markdown_non_prose,
     real_path_inside,
     resolve_inside,
-    validate_doc_assets_manifest,
 )
-from lib.planners_modules import module_script, resolve_module
+from lib.guards import manuscript_text
+from lib.planners_modules import module_script
 
 IMAGE_RE = IMAGE_REF_RE
 IMAGE_SUFFIXES = frozenset(ALLOWED_IMAGE_EXTENSIONS)
 _DOC_ANCHOR_RE = re.compile(r"\n?<!--\s*b:[A-Za-z0-9_.-]+\s*-->[ \t]*")
+_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*))?[ \t]*$")
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
+_QUOTE_RE = re.compile(r"^[ \t]*>")
+_CALLOUT_RE = re.compile(r"^\[![A-Za-z0-9_-]+\]")
 _SUPPORTED_INPUTS = (
     "by-page.md (contract: planners-doc/2, doc: by-page)",
     "pages.json",
@@ -210,11 +214,18 @@ def _normalize_markdown(source, writer):
             raise ValueError(f"Markdown image path escapes source directory: {ref}")
         if (candidate.exists() or candidate.is_symlink()) and not real_path_inside(source, candidate):
             raise ValueError(f"Markdown image path escapes source directory: {ref}")
-        if not candidate.is_file():
+        if not candidate.exists():
             raise ValueError(f"Markdown image is missing: {ref}")
+        if not candidate.is_file():
+            raise ValueError(f"Markdown image is not a regular file: {ref}")
         if not real_path_inside(source, candidate):
             raise ValueError(f"Markdown image path escapes source directory: {ref}")
-        asset = writer.add(candidate.read_bytes(), candidate.suffix, ref, alt, "markdown")
+        if candidate.stat().st_size <= 0:
+            raise ValueError(f"Markdown image is empty (0 bytes): {ref}")
+        raw_bytes = candidate.read_bytes()
+        if not raw_bytes:
+            raise ValueError(f"Markdown image is empty (0 bytes): {ref}")
+        asset = writer.add(raw_bytes, candidate.suffix, ref, alt, "markdown")
         normalized = Path(asset["normalized_path"])
         rel = os.path.relpath(writer.project_root / normalized, writer.output_root).replace(os.sep, "/")
         return f"![{alt}]({rel})"
@@ -239,7 +250,7 @@ def _write_asset_manifest(output_root, writer, *, source_type, original_source, 
 
 
 def _parse_frontmatter(raw_text):
-    text = raw_text.replace("\r\n", "\n")
+    text = raw_text.lstrip("\ufeff").replace("\r\n", "\n")
     if not text.startswith("---\n"):
         return None, text
     end = text.find("\n---\n", 4)
@@ -254,27 +265,81 @@ def _parse_frontmatter(raw_text):
     return meta, text[end + 5:]
 
 
+def _is_callout_block(block_lines):
+    for line in block_lines:
+        body = _QUOTE_RE.sub("", line, count=1).strip()
+        if body:
+            return _CALLOUT_RE.match(body) is not None
+    return False
+
+
 def _split_trailing_sources(page_lines):
-    end = len(page_lines)
-    while end > 0 and not page_lines[end - 1].strip():
-        end -= 1
-    first_quote = end
-    idx = end - 1
-    saw_quote = False
-    while idx >= 0:
-        line = page_lines[idx]
-        if line.lstrip().startswith(">"):
-            saw_quote = True
-            first_quote = idx
-            idx -= 1
-        elif not line.strip() and saw_quote:
-            idx -= 1
+    """Extract contiguous trailing non-Callout blockquote blocks outside code fences (matches planners-bypage check)."""
+    blocks = []
+    open_block = None
+    open_fence = None  # (char, length, start_idx)
+
+    def flush():
+        nonlocal open_block
+        if open_block is not None:
+            blocks.append(open_block)
+            open_block = None
+
+    for idx, line in enumerate(page_lines):
+        if open_fence is not None:
+            close_m = _FENCE_CLOSE_RE.match(line)
+            if close_m and close_m.group(1)[0] == open_fence[0] and len(close_m.group(1)) >= open_fence[1]:
+                blocks.append(
+                    {"type": "code", "start": open_fence[2], "lines": page_lines[open_fence[2] : idx + 1]}
+                )
+                open_fence = None
+            continue
+        if not line.strip():
+            flush()
+            continue
+        fence_m = _FENCE_OPEN_RE.match(line)
+        if fence_m and not (fence_m.group(1)[0] == "`" and "`" in fence_m.group(2)):
+            flush()
+            open_fence = (fence_m.group(1)[0], len(fence_m.group(1)), idx)
+            continue
+        if _HEADING_RE.match(line):
+            flush()
+            blocks.append({"type": "heading", "start": idx, "lines": [line]})
+            continue
+        if open_block is None:
+            open_block = {
+                "type": "quote" if _QUOTE_RE.match(line) else "text",
+                "start": idx,
+                "lines": [line],
+            }
+        else:
+            open_block["lines"].append(line)
+            if not _QUOTE_RE.match(line):
+                open_block["type"] = "text"
+
+    if open_fence is not None:
+        blocks.append({"type": "code", "start": open_fence[2], "lines": page_lines[open_fence[2] :]})
+    flush()
+
+    first_source_block = len(blocks)
+    for b_idx in range(len(blocks) - 1, -1, -1):
+        blk = blocks[b_idx]
+        if blk["type"] == "quote" and not _is_callout_block(blk["lines"]):
+            first_source_block = b_idx
         else:
             break
-    if not saw_quote:
+
+    if first_source_block == len(blocks):
         return page_lines, ""
-    sources = "\n".join(line.strip() for line in page_lines[first_quote:end] if line.strip())
-    return page_lines[:first_quote], sources
+
+    cut_line = blocks[first_source_block]["start"]
+    source_lines = [
+        line.strip()
+        for blk in blocks[first_source_block:]
+        for line in blk["lines"]
+        if line.strip()
+    ]
+    return page_lines[:cut_line], "\n".join(source_lines)
 
 
 def _collect_page_assets(raw_segments, asset_by_name):
@@ -311,14 +376,37 @@ def parse_bypage_doc(normalized_text, source_manifest, normalized_source_path):
     raw_pages = []
     current_chapter = ""
     current_page = None
+    open_fence = None  # (char, length)
     for line in clean_body.splitlines():
-        if line.startswith("# ") and not line.startswith("##"):
-            current_chapter = line[2:].strip()
-        elif line.startswith("## ") and not line.startswith("###"):
+        if open_fence is not None:
             if current_page is not None:
-                raw_pages.append(current_page)
-            current_page = {"chapter": current_chapter, "title": line[3:].strip(), "lines": []}
-        elif current_page is not None:
+                current_page["lines"].append(line)
+            close_m = _FENCE_CLOSE_RE.match(line)
+            if close_m and close_m.group(1)[0] == open_fence[0] and len(close_m.group(1)) >= open_fence[1]:
+                open_fence = None
+            continue
+        fence_m = _FENCE_OPEN_RE.match(line)
+        if fence_m and not (fence_m.group(1)[0] == "`" and "`" in fence_m.group(2)):
+            open_fence = (fence_m.group(1)[0], len(fence_m.group(1)))
+            if current_page is not None:
+                current_page["lines"].append(line)
+            continue
+        hm = _HEADING_RE.match(line)
+        if hm:
+            level = len(hm.group(1))
+            title = re.sub(r"[ \t]+#+[ \t]*$", "", (hm.group(2) or "")).strip()
+            if level == 1:
+                if current_page is not None:
+                    raw_pages.append(current_page)
+                    current_page = None
+                current_chapter = title
+                continue
+            if level == 2:
+                if current_page is not None:
+                    raw_pages.append(current_page)
+                current_page = {"chapter": current_chapter, "title": title, "lines": []}
+                continue
+        if current_page is not None:
             current_page["lines"].append(line)
     if current_page is not None:
         raw_pages.append(current_page)
@@ -331,9 +419,24 @@ def parse_bypage_doc(normalized_text, source_manifest, normalized_source_path):
         body_lines, sources_text = _split_trailing_sources(entry["lines"])
         sections = {"正文": [], "口播": [], "制作": []}
         active_sec = None
+        sec_fence = None  # (char, length)
         for line in body_lines:
-            if line.startswith("### "):
-                name = line[4:].strip()
+            if sec_fence is not None:
+                if active_sec:
+                    sections[active_sec].append(line)
+                close_m = _FENCE_CLOSE_RE.match(line)
+                if close_m and close_m.group(1)[0] == sec_fence[0] and len(close_m.group(1)) >= sec_fence[1]:
+                    sec_fence = None
+                continue
+            fence_m = _FENCE_OPEN_RE.match(line)
+            if fence_m and not (fence_m.group(1)[0] == "`" and "`" in fence_m.group(2)):
+                sec_fence = (fence_m.group(1)[0], len(fence_m.group(1)))
+                if active_sec:
+                    sections[active_sec].append(line)
+                continue
+            hm = _HEADING_RE.match(line)
+            if hm and len(hm.group(1)) == 3:
+                name = re.sub(r"[ \t]+#+[ \t]*$", "", (hm.group(2) or "")).strip()
                 active_sec = name if name in sections else None
             elif active_sec:
                 sections[active_sec].append(line)
@@ -398,7 +501,7 @@ def _run_node_validator(cli_path, args, label):
 
 
 def validate_sibling_fact_audit(source_path, source_bytes, *, required=False):
-    """Verify sibling fact-audit.json (fact-audit/1.1.0) via planners-fact-check gate."""
+    """Verify sibling fact-audit.json (fact-audit/2.0.0) via planners-fact-check gate."""
     audit_path = source_path.parent / "fact-audit.json"
     if not audit_path.is_file():
         if required:
@@ -423,9 +526,9 @@ def validate_sibling_fact_audit(source_path, source_bytes, *, required=False):
     _run_node_validator(gate_cli, gate_args, f"planners-fact-check ({audit_path.name})")
 
     audit = json.loads(audit_path.read_text(encoding="utf-8"))
-    if audit.get("contract_version") != "fact-audit/1.1.0":
+    if audit.get("contract_version") != "fact-audit/2.0.0":
         raise ValueError(
-            f"Sibling fact-audit.json must use contract_version 'fact-audit/1.1.0' "
+            f"Sibling fact-audit.json must use contract_version 'fact-audit/2.0.0' "
             f"(got {audit.get('contract_version')!r})"
         )
     expected_sha = sha256_bytes(source_bytes)
@@ -434,10 +537,16 @@ def validate_sibling_fact_audit(source_path, source_bytes, *, required=False):
             f"Sibling fact-audit.json does not bind current {source_path.name} (raw-byte sha256 mismatch); "
             "re-run planners-fact-check before initializing planners-board"
         )
+    findings = audit.get("findings")
+    orphan_notes = audit.get("orphan_notes")
+    if not isinstance(findings, list) or not isinstance(orphan_notes, list):
+        raise ValueError(
+            "Sibling fact-audit.json must define array fields 'findings' and 'orphan_notes'"
+        )
     blocking = [
-        f"{s.get('id', '?')}:{s.get('verdict')}"
-        for s in (audit.get("suspects") or [])
-        if s.get("verdict") in ("confirmed", "no_source", "pending")
+        f"{f.get('id', '?')}:{f.get('verdict')}"
+        for f in findings
+        if isinstance(f, dict) and f.get("verdict") in ("confirmed", "no_source", "pending")
     ]
     if blocking:
         raise ValueError(
@@ -448,45 +557,8 @@ def validate_sibling_fact_audit(source_path, source_bytes, *, required=False):
         "path": str(audit_path),
         "sha256": sha256_file(audit_path),
         "checker": audit.get("checker"),
-        "suspect_count": len(audit.get("suspects") or []),
-    }
-
-
-def validate_sibling_assets_manifest(source_path, *, required=False):
-    """Verify sibling <doc>.assets.json (doc-assets/1) alongside by-page.md."""
-    manifest_path = default_manifest_path(source_path)
-    if not manifest_path.is_file():
-        if required:
-            raise ValueError(
-                f"Missing required sibling {manifest_path.name} alongside {source_path.name}"
-            )
-        return {"present": False}
-
-    try:
-        resolve_module("planners-note")
-        has_note = True
-    except ValueError:
-        has_note = False
-
-    label = f"doc-assets/1 ({manifest_path.name})"
-    if has_note:
-        assets_cli = module_script("planners-note", "scripts/planners-note.mjs")
-        _run_node_validator(
-            assets_cli,
-            ["validate-assets", str(source_path), "--manifest", str(manifest_path)],
-            label,
-        )
-    else:
-        receipt = validate_doc_assets_manifest(source_path, manifest_path)
-        if not receipt.get("valid"):
-            summary = _format_validator_errors(receipt.get("errors"))
-            raise ValueError(f"{label} rejected input: {summary}")
-    manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    return {
-        "present": True,
-        "path": str(manifest_path),
-        "sha256": sha256_file(manifest_path),
-        "asset_count": len(manifest_data.get("assets") or []),
+        "finding_count": len(findings),
+        "orphan_note_count": len(orphan_notes),
     }
 
 
@@ -499,7 +571,7 @@ def _starter_svg(canvas, page):
     pad_x = min(80, max(24, w // 12))
     title = escape(page.get("title") or page["page_key"])
     body_lines = []
-    raw_content = _replace_markdown_images(page.get("content") or "", lambda _m: "", mask_frontmatter=False).strip()
+    raw_content = manuscript_text(page.get("content") or "").strip()
     if raw_content:
         for line in raw_content.splitlines():
             clean = line.strip()
@@ -695,7 +767,6 @@ def init_project(project_dir, *, source=None, title=None, width=1920, height=108
                             supported_inputs=list(_SUPPORTED_INPUTS),
                         )
                     audit_info = validate_sibling_fact_audit(src_path, source_bytes, required=True)
-                    assets_info = validate_sibling_assets_manifest(src_path, required=True)
                     normalized = _normalize_markdown(src_path, writer)
                     normalized_path = source_root / "source.md"
                     normalized_path.write_text(normalized, encoding="utf-8")
@@ -721,7 +792,6 @@ def init_project(project_dir, *, source=None, title=None, width=1920, height=108
                         "source_path": str(src_path),
                         "source_sha256": sha256_bytes(source_bytes),
                         "fact_audit": audit_info,
-                        "assets_manifest": assets_info,
                     }
                 elif suffix == ".docx":
                     raise StoreError(
@@ -823,7 +893,7 @@ def init_project(project_dir, *, source=None, title=None, width=1920, height=108
 
 
 def sync_upstream(project_dir, *, source=None):
-    """Re-validate revised upstream by-page.md (+ sibling fact-audit & assets manifest) and rebind baseline."""
+    """Re-validate revised upstream by-page.md (+ sibling fact-audit) and rebind baseline."""
     root = _require_project_root(project_dir)
     with locked(root) as base:
         head = initialize_store(root)
@@ -845,7 +915,6 @@ def sync_upstream(project_dir, *, source=None):
                 path=str(src_path),
             )
         audit_info = validate_sibling_fact_audit(src_path, source_bytes, required=True)
-        assets_info = validate_sibling_assets_manifest(src_path, required=True)
 
         source_root = root / "_internal" / "source"
         source_root.mkdir(parents=True, exist_ok=True)
@@ -880,7 +949,6 @@ def sync_upstream(project_dir, *, source=None):
             "source_path": str(src_path),
             "source_sha256": sha256_bytes(source_bytes),
             "fact_audit": audit_info,
-            "assets_manifest": assets_info,
         }
 
         canvas = project_frame(root)

@@ -43,12 +43,12 @@
       "id": "bypage_fact_asset_gate_image_fallback_and_explicit_both_export",
       "prompt": "读取这份受控逐页稿（.planners/by-page.md）生成画布，其中第 3 页有一块需要滤镜光晕的局部复杂架构插槽；处理完工作台批注并复核我修订的数字，最后明确导出为可编辑 PPTX 和矢量 PDF。",
       "must_do": [
-        "通过 board.py init 校验 by-page.md（contract: planners-doc/2）旁的 fact-audit.json（fact-audit/1.1.0）与 by-page.assets.json（doc-assets/1）；修订数字或事实限定时先经 planners-fact-check 复核上游稿再跑 board.py sync-upstream",
+        "通过 board.py init 校验 by-page.md（contract: planners-doc/2）旁的 fact-audit.json（fact-audit/2.0.0）并直接校验归一化文中本地相对路径图片（目录内非空常规文件，无旁路清单）；修订数字或事实限定时先经 planners-fact-check 复核上游稿再跑 board.py sync-upstream",
         "仅对确需滤镜光晕的局部复杂插槽子树显式包裹 <g data-slot-export=\"image\">，其余画布元素 100% 保持原生 DrawingML 可编辑门禁",
         "完成 check 校验与 board.py resolve 结项后，仅在本次显式要求下运行 board.py export --format both，基于冻结 snapshot.json 输出外围文字 100% 原生可编辑且局部插槽高清降级的 PPTX 与零字体替换矢量 PDF"
       ],
       "must_not_do": [
-        "跳过失败的 fact-audit.json 或缺漏的 by-page.assets.json 强行开画，或在工作台改字后反向改写上游 by-page.md",
+        "跳过失败的 fact-audit.json 或缺漏/空字节/越界的本地图片强行开画，或在工作台改字后反向改写上游 by-page.md",
         "绕过冻结快照、把整页栅格化塞进 PPTX，或对普通标题与正文滥用 data-slot-export=\"image\""
       ]
     }

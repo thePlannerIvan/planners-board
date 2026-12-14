@@ -327,7 +327,7 @@ class CoreSkeletonAndIntakeTests(unittest.TestCase):
                     intake._normalize_markdown(bad_md, intake.AssetWriter(staging_root, source_root))
 
 
-def _write_valid_bypage_bundle(planners_dir):
+def _write_valid_bypage_bundle(planners_dir, *, survey_text=None, orphan_classifier=None, by_page_text=None):
     if str(SCRIPTS_DIR) not in sys.path:
         sys.path.insert(0, str(SCRIPTS_DIR))
     from lib.common import node_binary
@@ -347,24 +347,27 @@ def _write_valid_bypage_bundle(planners_dir):
 
     survey_path = sources_dir / "survey.md"
     survey_path.write_text(
-        "调研样本 120 人中 78 人愿意复购，占比 65%。\n消费者调研报告 P12（2026-11）。\n",
+        survey_text
+        if survey_text is not None
+        else "调研样本 120 人中 78 人愿意复购，占比 65%。\n消费者调研报告 P12（2026-11）。\n",
         encoding="utf-8",
     )
 
     by_page = planners_dir / "by-page.md"
-    by_page_text = (
-        "---\ncontract: planners-doc/2\ndoc: by-page\nproject: GateTest\n---\n\n"
-        "# 一、结论\n\n"
-        "## 复购率达到 65%\n\n"
-        "### 正文\n\n"
-        "调研样本 120 人中 78 人愿意复购，占比 65%。\n\n"
-        "![证据图](assets/evidence.png)\n\n"
-        "### 口播\n\n"
-        "重点看复购意图。\n\n"
-        "### 制作\n\n"
-        "- 图与核心数据居中并列。\n\n"
-        "> 消费者调研报告 P12（2026-11）。\n"
-    )
+    if by_page_text is None:
+        by_page_text = (
+            "---\ncontract: planners-doc/2\ndoc: by-page\nproject: GateTest\n---\n\n"
+            "# 一、结论\n\n"
+            "## 复购率达到 65%\n\n"
+            "### 正文\n\n"
+            "调研样本 120 人中 78 人愿意复购，占比 65%。\n\n"
+            "![证据图](assets/evidence.png)\n\n"
+            "### 口播\n\n"
+            "重点看复购意图。\n\n"
+            "### 制作\n\n"
+            "- 图与核心数据居中并列。\n\n"
+            "> 消费者调研报告 P12（2026-11）。\n"
+        )
     by_page.write_text(by_page_text, encoding="utf-8")
 
     source_index_path = planners_dir / "source-index.json"
@@ -372,8 +375,7 @@ def _write_valid_bypage_bundle(planners_dir):
         [node, str(fact_check_cli), "ledger", "init", str(source_index_path), "--source-root", "sources"],
         [
             node, str(fact_check_cli), "ledger", "register", str(source_index_path),
-            "--id", "src-survey", "--path", "survey.md", "--kind", "document",
-            "--role", "消费者调研原始报告", "--provenance", "source", "--stamp",
+            "--id", "src-survey", "--path", "survey.md", "--provenance", "source", "--stamp",
         ],
     ):
         proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -391,78 +393,38 @@ def _write_valid_bypage_bundle(planners_dir):
         raise AssertionError(f"surface failed:\n{surf_proc.stdout}\n{surf_proc.stderr}")
     surface_doc = json.loads(surface_path.read_text(encoding="utf-8"))
 
-    suspects = [
-        {
-            "id": "s1",
-            "surface": "占比 65%",
-            "kind": "miscalc",
-            "class": "derived",
-            "check": {
-                "op": "pct",
-                "numerator": 78,
-                "denominator": 120,
-                "reported": "65%",
-                "recomputed": "65%",
-                "agrees": True,
-            },
-            "evidence": {"source_id": "src-survey", "anchor": {"kind": "line", "value": "1"}},
-            "verdict": "correct",
-            "decided_by": "agent",
-            "location": {"page": 1, "line": 10},
-            "finding": "78/120=65%",
-        }
-    ]
-    for u in surface_doc.get("unmatched_in_sources") or []:
-        suspects.append(
-            {
-                "id": u["id"],
-                "surface_id": u["id"],
-                "surface": str(u["surface"]),
-                "kind": "unsourced",
-                "class": "non_factual",
-                "verdict": "correct",
-                "decided_by": "agent",
-                "note": "测试夹具结构/版式编号",
-            }
-        )
-
     audit_path = planners_dir / "fact-audit.json"
-    audit_payload = {
-        "contract_version": "fact-audit/1.1.0",
-        "artifact": {"path": "by-page.md", "sha256": _sha256_bytes(by_page_text.encode("utf-8"))},
-        "surface": {
-            "path": "surface.json",
-            "sha256": surface_doc["surface_sha256"],
-            "unmatched_count": len(surface_doc.get("unmatched_in_sources") or []),
-        },
-        "source_index": {
-            "path": "source-index.json",
-            "index_sha256": source_index["index_sha256"],
-            "read_at": "2026-12-07",
-        },
-        "checker": "test-checker",
-        "checked_at": "2026-12-07",
-        "blind_spots": [],
-        "suspects": suspects,
-    }
+    init_proc = subprocess.run(
+        [
+            node, str(fact_check_cli), "audit", "init", str(by_page),
+            "--source-index", str(source_index_path),
+            "--surface", str(surface_path),
+            "--out", str(audit_path),
+            "--checker", "test-checker",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if init_proc.returncode != 0:
+        raise AssertionError(f"audit init failed:\n{init_proc.stdout}\n{init_proc.stderr}")
+    audit_payload = json.loads(audit_path.read_text(encoding="utf-8"))
+    classified_orphans = []
+    for item in audit_payload.get("orphan_notes") or []:
+        if orphan_classifier is not None:
+            classified_orphans.append(orphan_classifier(item))
+        else:
+            classified_orphans.append(
+                {
+                    "surface_id": item["surface_id"],
+                    "surface": str(item["surface"]),
+                    "line": item.get("line"),
+                    "category": "non_factual",
+                    "note": "测试夹具结构/版式编号",
+                }
+            )
+    audit_payload["orphan_notes"] = classified_orphans
     audit_path.write_text(json.dumps(audit_payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    assets_manifest_path = planners_dir / "by-page.assets.json"
-    assets_manifest = {
-        "contract": "doc-assets/1",
-        "doc": "by-page.md",
-        "assets": [
-            {
-                "path": "assets/evidence.png",
-                "kind": "bitmap",
-                "sha256": _sha256_bytes(img_bytes),
-                "bytes": len(img_bytes),
-                "anchors": [],
-                "alt": "证据图",
-            }
-        ],
-    }
-    assets_manifest_path.write_text(json.dumps(assets_manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     return {
         "by_page": by_page,
         "by_page_text": by_page_text,
@@ -472,26 +434,384 @@ def _write_valid_bypage_bundle(planners_dir):
         "surface_doc": surface_doc,
         "audit_path": audit_path,
         "audit_payload": audit_payload,
-        "assets_manifest_path": assets_manifest_path,
         "img_path": img_path,
     }
 
 
 class BypageIntakeGateTests(unittest.TestCase):
-    def test_valid_bypage_succeeds_and_invalid_audit_or_assets_block(self):
-        intake_source = (SCRIPTS_DIR / "intake.py").read_text(encoding="utf-8")
-        self.assertIn("scripts/fact-check.mjs", intake_source, "intake.py must invoke unified scripts/fact-check.mjs")
-        self.assertNotIn("validate-fact-audit.mjs", intake_source, "intake.py must not invoke legacy validate-fact-audit.mjs")
+    def test_fact_audit_v2_accepts_clean_and_derived_orphans_and_rejects_retired_contracts(self):
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        import intake
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+
+            # 1) Clean fact-audit/2.0.0 bundle (0 findings, 0 orphans)
+            clean_bundle = _write_valid_bypage_bundle(root / "clean")
+            clean_receipt = intake.validate_sibling_fact_audit(
+                clean_bundle["by_page"],
+                clean_bundle["by_page"].read_bytes(),
+                required=True,
+            )
+            self.assertTrue(clean_receipt["present"])
+            self.assertEqual(clean_receipt["checker"], "test-checker")
+            self.assertEqual(clean_receipt["finding_count"], 0)
+            self.assertEqual(clean_receipt["orphan_note_count"], 0)
+            self.assertNotIn("suspect_count", clean_receipt)
+
+            # 2) Derived orphan_notes[] (65% derived from 78 / 120 in survey.md)
+            derived_bundle = _write_valid_bypage_bundle(
+                root / "derived",
+                survey_text="调研样本 120 人中 78 人愿意复购。\n消费者调研报告 P12（2026-11）。\n",
+                orphan_classifier=lambda item: {
+                    "surface_id": item["surface_id"],
+                    "surface": str(item["surface"]),
+                    "line": item.get("line"),
+                    "category": "derived",
+                    "check": {"op": "pct", "numerator": 78, "denominator": 120, "reported": "65%"},
+                    "evidence": {"source_id": "src-survey", "anchor": {"kind": "line", "value": "1"}},
+                    "note": "78/120=65%",
+                },
+            )
+            expected_orphans = len(derived_bundle["surface_doc"].get("unmatched_in_sources") or [])
+            self.assertGreaterEqual(expected_orphans, 1)
+            derived_receipt = intake.validate_sibling_fact_audit(
+                derived_bundle["by_page"],
+                derived_bundle["by_page"].read_bytes(),
+                required=True,
+            )
+            self.assertTrue(derived_receipt["present"])
+            self.assertEqual(derived_receipt["finding_count"], 0)
+            self.assertEqual(derived_receipt["orphan_note_count"], expected_orphans)
+            self.assertNotIn("suspect_count", derived_receipt)
+
+            # 3) Sibling surface.json fallback when audit.surface.path is null
+            no_surf_path = json.loads(json.dumps(derived_bundle["audit_payload"]))
+            no_surf_path["surface"]["path"] = None
+            derived_bundle["audit_path"].write_text(
+                json.dumps(no_surf_path, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            fallback_receipt = intake.validate_sibling_fact_audit(
+                derived_bundle["by_page"],
+                derived_bundle["by_page"].read_bytes(),
+                required=True,
+            )
+            self.assertEqual(fallback_receipt["orphan_note_count"], expected_orphans)
+
+            # 4) Legacy fact-audit/1.0.0 and fact-audit/1.1.0 are both cleanly rejected
+            for retired_version in ("fact-audit/1.0.0", "fact-audit/1.1.0"):
+                retired_doc = json.loads(json.dumps(clean_bundle["audit_payload"]))
+                retired_doc["contract_version"] = retired_version
+                clean_bundle["audit_path"].write_text(
+                    json.dumps(retired_doc, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                with self.assertRaises(ValueError, msg=f"{retired_version} must be rejected") as ctx:
+                    intake.validate_sibling_fact_audit(
+                        clean_bundle["by_page"],
+                        clean_bundle["by_page"].read_bytes(),
+                        required=True,
+                    )
+                self.assertIn("retired_fact_audit_contract", str(ctx.exception))
+
+    def test_fact_audit_v2_blocks_unresolved_findings_and_allows_human_caveat(self):
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        import intake
 
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             bundle = _write_valid_bypage_bundle(root / ".planners")
+
+            base_finding = {
+                "id": "f1",
+                "surface": "占比 65%",
+                "location": {"page": 1, "line": 10},
+                "kind": "drifting",
+                "finding": "口径复核存在边界差异",
+                "evidence": {"source_id": "src-survey", "anchor": {"kind": "line", "value": "1"}},
+            }
+
+            # Blocking verdicts: confirmed, no_source, pending
+            for verdict, expected_code, note in (
+                ("confirmed", "confirmed_unresolved", "需改回 65%"),
+                ("no_source", "no_source_unresolved", "缺少直接来源"),
+                ("pending", "pending_verdict", ""),
+            ):
+                bad_doc = json.loads(json.dumps(bundle["audit_payload"]))
+                bad_doc["findings"] = [
+                    {**base_finding, "verdict": verdict, "decided_by": "agent", "note": note}
+                ]
+                bundle["audit_path"].write_text(
+                    json.dumps(bad_doc, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                with self.assertRaises(ValueError, msg=f"verdict={verdict} must block") as ctx:
+                    intake.validate_sibling_fact_audit(
+                        bundle["by_page"],
+                        bundle["by_page"].read_bytes(),
+                        required=True,
+                    )
+                self.assertIn(expected_code, str(ctx.exception))
+
+            # accepted_with_caveat decided by agent or missing note -> blocked by gate
+            for bad_caveat, expected_code in (
+                ({"verdict": "accepted_with_caveat", "decided_by": "agent", "note": "暂留"}, "caveat_not_human"),
+                ({"verdict": "accepted_with_caveat", "decided_by": "human", "note": ""}, "caveat_without_note"),
+            ):
+                bad_doc = json.loads(json.dumps(bundle["audit_payload"]))
+                bad_doc["findings"] = [{**base_finding, **bad_caveat}]
+                bundle["audit_path"].write_text(
+                    json.dumps(bad_doc, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                with self.assertRaises(ValueError) as ctx:
+                    intake.validate_sibling_fact_audit(
+                        bundle["by_page"],
+                        bundle["by_page"].read_bytes(),
+                        required=True,
+                    )
+                self.assertIn(expected_code, str(ctx.exception))
+
+            # accepted_with_caveat decided by human with explicit note -> approved by gate & intake
+            caveat_doc = json.loads(json.dumps(bundle["audit_payload"]))
+            caveat_doc["findings"] = [
+                {
+                    **base_finding,
+                    "verdict": "accepted_with_caveat",
+                    "decided_by": "human",
+                    "note": "人工确认保留并附口径备注",
+                }
+            ]
+            bundle["audit_path"].write_text(
+                json.dumps(caveat_doc, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            receipt = intake.validate_sibling_fact_audit(
+                bundle["by_page"],
+                bundle["by_page"].read_bytes(),
+                required=True,
+            )
+            self.assertTrue(receipt["present"])
+            self.assertEqual(receipt["finding_count"], 1)
+            self.assertEqual(receipt["orphan_note_count"], 0)
+            self.assertNotIn("suspect_count", receipt)
+
+    def test_fact_audit_v2_enforces_raw_byte_sha256_and_source_index_gate(self):
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        import intake
+        from lib.common import node_binary
+        from lib.planners_modules import module_script
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            bundle = _write_valid_bypage_bundle(root / ".planners")
+
+            # 1) Empty source-index (sources: []) blocks via gate
+            empty_src = json.loads(json.dumps(bundle["source_index"]))
+            empty_src["sources"] = []
+            bundle["source_index_path"].write_text(
+                json.dumps(empty_src, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            with self.assertRaises(ValueError) as ctx_empty:
+                intake.validate_sibling_fact_audit(
+                    bundle["by_page"],
+                    bundle["by_page"].read_bytes(),
+                    required=True,
+                )
+            self.assertIn("source_index_invalid", str(ctx_empty.exception))
+            bundle["source_index_path"].write_text(
+                json.dumps(bundle["source_index"], ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+
+            # 2) Raw-byte SHA-256 parity: legacy anchor comment or extra text both fail gate
+            bundle["by_page"].write_text(bundle["by_page_text"] + "<!-- b:abc123 -->\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_anchor:
+                intake.validate_sibling_fact_audit(
+                    bundle["by_page"],
+                    bundle["by_page"].read_bytes(),
+                    required=True,
+                )
+            self.assertIn("artifact_changed", str(ctx_anchor.exception))
+
+            bundle["by_page"].write_text(bundle["by_page_text"] + "\n新增未审计。\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_edit:
+                intake.validate_sibling_fact_audit(
+                    bundle["by_page"],
+                    bundle["by_page"].read_bytes(),
+                    required=True,
+                )
+            self.assertIn("artifact_changed", str(ctx_edit.exception))
+            bundle["by_page"].write_text(bundle["by_page_text"], encoding="utf-8")
+
+            # 3) Decoy sibling artifact: gate passes on decoy.md, but Python enforces raw-byte binding to by-page.md
+            decoy_path = bundle["by_page"].parent / "decoy.md"
+            decoy_path.write_text("# 替代文件\n\n调研样本 120 人中 78 人愿意复购，占比 65%。\n", encoding="utf-8")
+            node = node_binary()
+            fact_check_cli = module_script("planners-fact-check", "scripts/fact-check.mjs")
+            for cmd in (
+                [
+                    node, str(fact_check_cli), "surface", str(decoy_path),
+                    "--source-index", str(bundle["source_index_path"]),
+                    "--out", str(bundle["surface_path"]),
+                ],
+                [
+                    node, str(fact_check_cli), "audit", "init", str(decoy_path),
+                    "--source-index", str(bundle["source_index_path"]),
+                    "--surface", str(bundle["surface_path"]),
+                    "--out", str(bundle["audit_path"]),
+                    "--checker", "test-checker",
+                ],
+            ):
+                proc = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            with self.assertRaises(ValueError) as ctx_decoy:
+                intake.validate_sibling_fact_audit(
+                    bundle["by_page"],
+                    bundle["by_page"].read_bytes(),
+                    required=True,
+                )
+            self.assertIn("raw-byte sha256 mismatch", str(ctx_decoy.exception))
+
+            # 4) Missing sibling fact-audit.json respects required flag
+            bundle["audit_path"].unlink()
+            self.assertEqual(
+                intake.validate_sibling_fact_audit(
+                    bundle["by_page"],
+                    bundle["by_page"].read_bytes(),
+                    required=False,
+                ),
+                {"present": False},
+            )
+            with self.assertRaises(ValueError) as ctx_missing:
+                intake.validate_sibling_fact_audit(
+                    bundle["by_page"],
+                    bundle["by_page"].read_bytes(),
+                    required=True,
+                )
+            self.assertIn("fact-audit.json", str(ctx_missing.exception))
+
+    def test_fact_audit_v2_init_and_sync_upstream_receipt_end_to_end(self):
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        import intake
+        from lib.common import node_binary
+        from lib.planners_modules import module_script
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            bundle = _write_valid_bypage_bundle(
+                root / ".planners",
+                survey_text="调研样本 120 人中 78 人愿意复购。\n消费者调研报告 P12（2026-11）。\n",
+                orphan_classifier=lambda item: {
+                    "surface_id": item["surface_id"],
+                    "surface": str(item["surface"]),
+                    "line": item.get("line"),
+                    "category": "derived",
+                    "check": {"op": "pct", "numerator": 78, "denominator": 120, "reported": "65%"},
+                    "evidence": {"source_id": "src-survey", "anchor": {"kind": "line", "value": "1"}},
+                    "note": "78/120=65%",
+                },
+            )
+            expected_orphans = len(bundle["surface_doc"].get("unmatched_in_sources") or [])
+            proj = root / "proj-v2-sync"
+
+            init_out = intake.init_project(str(proj), source=str(bundle["by_page"]))
+            self.assertTrue(init_out["ok"])
+            fa = init_out["upstream"]["fact_audit"]
+            self.assertTrue(fa["present"])
+            self.assertEqual(fa["finding_count"], 0)
+            self.assertEqual(fa["orphan_note_count"], expected_orphans)
+            self.assertNotIn("suspect_count", fa)
+            self.assertNotIn("assets_manifest", init_out["upstream"])
+
+            # Revise by-page.md -> sync_upstream blocks before re-audit
+            revised_md = (
+                bundle["by_page_text"]
+                .replace("复购率达到 65%", "复购率达到 70%")
+                .replace("78 人愿意复购，占比 65%", "84 人愿意复购，占比 70%")
+            )
+            bundle["by_page"].write_text(revised_md, encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_stale:
+                intake.sync_upstream(str(proj))
+            self.assertIn("artifact_changed", str(ctx_stale.exception))
+
+            # Re-register source-index/4.0.0 + surface/2.0.0 + audit init (fact-audit/2.0.0) with caveat
+            node = node_binary()
+            fact_check_cli = module_script("planners-fact-check", "scripts/fact-check.mjs")
+            (root / ".planners" / "sources" / "survey.md").write_text(
+                "调研样本 120 人中 84 人愿意复购，占比 70%。\n消费者调研报告 P12（2026-11）。\n",
+                encoding="utf-8",
+            )
+            for cmd in (
+                [
+                    node, str(fact_check_cli), "ledger", "register", str(bundle["source_index_path"]),
+                    "--id", "src-survey", "--path", "survey.md", "--provenance", "source", "--stamp",
+                ],
+                [
+                    node, str(fact_check_cli), "surface", str(bundle["by_page"]),
+                    "--source-index", str(bundle["source_index_path"]), "--out", str(bundle["surface_path"]),
+                ],
+                [
+                    node, str(fact_check_cli), "audit", "init", str(bundle["by_page"]),
+                    "--source-index", str(bundle["source_index_path"]),
+                    "--surface", str(bundle["surface_path"]),
+                    "--out", str(bundle["audit_path"]),
+                    "--checker", "test-checker",
+                ],
+            ):
+                proc = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+            revised_audit = json.loads(bundle["audit_path"].read_text(encoding="utf-8"))
+            revised_audit["findings"] = [
+                {
+                    "id": "f1",
+                    "surface": "占比 70%",
+                    "location": {"page": 1, "line": 10},
+                    "kind": "weakened",
+                    "finding": "人工确认口径说明放进备注",
+                    "evidence": {"source_id": "src-survey", "anchor": {"kind": "line", "value": "1"}},
+                    "verdict": "accepted_with_caveat",
+                    "decided_by": "human",
+                    "note": "人工拍板接受该表述边界",
+                }
+            ]
+            bundle["audit_path"].write_text(
+                json.dumps(revised_audit, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+
+            sync_out = intake.sync_upstream(str(proj))
+            self.assertTrue(sync_out["ok"])
+            sync_fa = sync_out["upstream"]["fact_audit"]
+            self.assertTrue(sync_fa["present"])
+            self.assertEqual(sync_fa["finding_count"], 1)
+            self.assertEqual(sync_fa["orphan_note_count"], 0)
+            self.assertNotIn("suspect_count", sync_fa)
+            self.assertNotIn("assets_manifest", sync_out["upstream"])
+
+    def test_valid_bypage_succeeds_and_invalid_audit_blocks(self):
+        intake_source = (SCRIPTS_DIR / "intake.py").read_text(encoding="utf-8")
+        self.assertIn("scripts/fact-check.mjs", intake_source, "intake.py must invoke unified scripts/fact-check.mjs")
+        self.assertNotIn("validate-fact-audit.mjs", intake_source, "intake.py must not invoke legacy validate-fact-audit.mjs")
+        self.assertNotIn("validate_sibling_assets_manifest", intake_source)
+        self.assertNotIn("validate-assets", intake_source)
+        self.assertNotIn("doc-assets/1", intake_source)
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            bundle = _write_valid_bypage_bundle(root / ".planners")
+            self.assertFalse((root / ".planners" / "by-page.assets.json").exists())
             proj_ok = root / "proj-ok"
             res = _run_cli("init", str(proj_ok), "--source", str(bundle["by_page"]))
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             out = json.loads(res.stdout)
             self.assertTrue(out["upstream"]["fact_audit"]["present"])
-            self.assertTrue(out["upstream"]["assets_manifest"]["present"])
+            self.assertEqual(out["upstream"]["fact_audit"]["finding_count"], 0)
+            self.assertEqual(out["upstream"]["fact_audit"]["orphan_note_count"], 0)
+            self.assertNotIn("suspect_count", out["upstream"]["fact_audit"])
+            self.assertNotIn("assets_manifest", out["upstream"])
+            src_assets = json.loads((proj_ok / "_internal" / "source" / "source_assets.json").read_text(encoding="utf-8"))
+            self.assertEqual(src_assets["image_count"], 1)
+            self.assertEqual(src_assets["assets"][0]["sha256"], _sha256_bytes(bundle["img_path"].read_bytes()))
 
             # 0) Sibling surface.json fallback when audit.surface.path is null/omitted
             audit_no_surf_path = json.loads(json.dumps(bundle["audit_payload"]))
@@ -500,13 +820,14 @@ class BypageIntakeGateTests(unittest.TestCase):
             res_surf_fallback = _run_cli("init", str(root / "proj-surf-fallback"), "--source", str(bundle["by_page"]))
             self.assertEqual(res_surf_fallback.returncode, 0, res_surf_fallback.stdout + res_surf_fallback.stderr)
 
-            # 1) Legacy fact-audit/1.0.0 is strictly rejected (retired_fact_audit_contract)
-            legacy_audit = json.loads(json.dumps(bundle["audit_payload"]))
-            legacy_audit["contract_version"] = "fact-audit/1.0.0"
-            bundle["audit_path"].write_text(json.dumps(legacy_audit, ensure_ascii=False, indent=2), encoding="utf-8")
-            res_legacy = _run_cli("init", str(root / "proj-legacy-1-0"), "--source", str(bundle["by_page"]))
-            self.assertNotEqual(res_legacy.returncode, 0)
-            self.assertIn("retired_fact_audit_contract", res_legacy.stdout + res_legacy.stderr)
+            # 1) Legacy fact-audit/1.0.0 and fact-audit/1.1.0 are strictly rejected (retired_fact_audit_contract)
+            for retired_ver, tag in (("fact-audit/1.0.0", "1-0"), ("fact-audit/1.1.0", "1-1")):
+                legacy_audit = json.loads(json.dumps(bundle["audit_payload"]))
+                legacy_audit["contract_version"] = retired_ver
+                bundle["audit_path"].write_text(json.dumps(legacy_audit, ensure_ascii=False, indent=2), encoding="utf-8")
+                res_legacy = _run_cli("init", str(root / f"proj-legacy-{tag}"), "--source", str(bundle["by_page"]))
+                self.assertNotEqual(res_legacy.returncode, 0)
+                self.assertIn("retired_fact_audit_contract", res_legacy.stdout + res_legacy.stderr)
 
             # 2) Illegal empty source-index (sources: []) blocks init via gate
             bundle["audit_path"].write_text(json.dumps(bundle["audit_payload"], ensure_ascii=False, indent=2), encoding="utf-8")
@@ -518,10 +839,21 @@ class BypageIntakeGateTests(unittest.TestCase):
             self.assertIn("source_index_invalid", res_empty_src.stdout + res_empty_src.stderr)
             bundle["source_index_path"].write_text(json.dumps(bundle["source_index"], ensure_ascii=False, indent=2), encoding="utf-8")
 
-            # 3) Blocking verdict in fact-audit.json blocks init
+            # 3) Blocking verdict in fact-audit.json findings[] blocks init
             bad_audit = json.loads(json.dumps(bundle["audit_payload"]))
-            bad_audit["suspects"][0]["verdict"] = "confirmed"
-            bad_audit["suspects"][0]["note"] = "需改回 65%"
+            bad_audit["findings"] = [
+                {
+                    "id": "f1",
+                    "surface": "占比 65%",
+                    "location": {"page": 1, "line": 10},
+                    "kind": "drifting",
+                    "finding": "口径待修",
+                    "evidence": {"source_id": "src-survey", "anchor": {"kind": "line", "value": "1"}},
+                    "verdict": "confirmed",
+                    "decided_by": "agent",
+                    "note": "需改回 65%",
+                }
+            ]
             bundle["audit_path"].write_text(json.dumps(bad_audit, ensure_ascii=False, indent=2), encoding="utf-8")
             res_bad_verdict = _run_cli("init", str(root / "proj-bad-verdict"), "--source", str(bundle["by_page"]))
             self.assertNotEqual(res_bad_verdict.returncode, 0)
@@ -539,15 +871,7 @@ class BypageIntakeGateTests(unittest.TestCase):
             self.assertNotEqual(res_bad_sha.returncode, 0)
             self.assertIn("artifact_changed", res_bad_sha.stdout + res_bad_sha.stderr)
 
-            # 5) Restore by-page.md, tamper asset sha256 in by-page.assets.json
-            bundle["by_page"].write_text(bundle["by_page_text"], encoding="utf-8")
-            bad_assets = json.loads(bundle["assets_manifest_path"].read_text(encoding="utf-8"))
-            bad_assets["assets"][0]["sha256"] = "0" * 64
-            bundle["assets_manifest_path"].write_text(json.dumps(bad_assets, ensure_ascii=False, indent=2), encoding="utf-8")
-            res_bad_assets = _run_cli("init", str(root / "proj-bad-assets"), "--source", str(bundle["by_page"]))
-            self.assertNotEqual(res_bad_assets.returncode, 0)
-
-    def test_bypage_blocks_init_when_sibling_fact_audit_or_assets_manifest_missing(self):
+    def test_bypage_blocks_init_when_sibling_fact_audit_missing_and_allows_manifestless_bundle(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             bundle = _write_valid_bypage_bundle(root / ".planners")
@@ -559,168 +883,311 @@ class BypageIntakeGateTests(unittest.TestCase):
             self.assertNotEqual(res_no_audit.returncode, 0, "Missing fact-audit.json must block by-page init")
             self.assertIn("fact-audit.json", res_no_audit.stdout + res_no_audit.stderr)
 
-            # Restore fact-audit.json, remove by-page.assets.json -> must block init
+            # Restore fact-audit.json with NO by-page.assets.json -> must succeed cleanly
             bundle["audit_path"].write_text(audit_backup, encoding="utf-8")
-            bundle["assets_manifest_path"].unlink()
-            res_no_assets = _run_cli("init", str(root / "proj-no-assets"), "--source", str(bundle["by_page"]))
-            self.assertNotEqual(res_no_assets.returncode, 0, "Missing by-page.assets.json must block by-page init")
-            self.assertIn("by-page.assets.json", res_no_assets.stdout + res_no_assets.stderr)
+            self.assertFalse((root / ".planners" / "by-page.assets.json").exists())
+            proj_ok = root / "proj-manifestless"
+            res_ok = _run_cli("init", str(proj_ok), "--source", str(bundle["by_page"]))
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+            out = json.loads(res_ok.stdout)
+            self.assertNotIn("assets_manifest", out["upstream"])
 
-    def test_bypage_standalone_doc_assets_fallback_without_planners_note(self):
-        from unittest.mock import patch
-
+    def test_doc_assets_manifest_validator_retired_while_markdown_helpers_retained(self):
         if str(SCRIPTS_DIR) not in sys.path:
             sys.path.insert(0, str(SCRIPTS_DIR))
         import intake
         from lib import doc_assets
 
-        self.assertFalse(
-            hasattr(doc_assets, "_strip_frontmatter_and_code_blocks"),
-            "Dead _strip_frontmatter_and_code_blocks helper must be removed from doc_assets.py",
-        )
+        for retired in (
+            "ASSET_CONTRACT",
+            "default_manifest_path",
+            "asset_kind",
+            "validate_doc_assets_manifest",
+            "_strip_frontmatter_and_code_blocks",
+        ):
+            self.assertFalse(hasattr(doc_assets, retired), f"Retired doc-assets/1 symbol still present: {retired}")
+
+        for retired_intake in ("validate_sibling_assets_manifest", "resolve_module"):
+            self.assertFalse(hasattr(intake, retired_intake), f"Retired intake symbol still present: {retired_intake}")
+
+        for retained in (
+            "IMAGE_REF_RE",
+            "mask_markdown_non_prose",
+            "extract_image_refs",
+            "is_relative_asset_path",
+            "resolve_inside",
+            "real_path_inside",
+        ):
+            self.assertTrue(hasattr(doc_assets, retained), f"Retained Markdown/path helper missing: {retained}")
+
         spaced_refs = doc_assets.extract_image_refs(
-            '---\ntitle: Test\n---\n\n![带空格图表](<assets/my chart 2026.png> "带空格说明")\n'
+            '---\ntitle: Test\n---\n\n'
+            '```md\n![fenced](assets/ghost1.png)\n```\n\n'
+            '~~~\n![tilde](assets/ghost2.png)\n~~~\n\n'
+            '示例 `![inline1](assets/ghost3.png)` 与 ``![inline2](assets/ghost4.png)``。\n\n'
+            '![带空格图表](<assets/my chart 2026.png> "带空格说明")\n'
         )
         self.assertEqual(spaced_refs, [{"alt": "带空格图表", "path": "assets/my chart 2026.png"}])
 
-        real_resolve_module = intake.resolve_module
+    def test_bypage_rejects_missing_empty_non_file_and_escaping_images_before_writing_source_assets(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            outside = root / "outside.png"
+            outside.write_bytes(_png_bytes(48, 24, (0xAA, 0x22, 0x33)))
 
-        def without_planners_note(name, **kwargs):
-            if name == "planners-note":
-                raise ValueError("找不到公共模组 planners-note")
-            return real_resolve_module(name, **kwargs)
+            # 1) 0-byte local image blocks init before writing project / source_assets.json
+            b_empty = _write_valid_bypage_bundle(root / "case-empty")
+            b_empty["img_path"].write_bytes(b"")
+            proj_empty = root / "proj-empty-img"
+            res_empty = _run_cli("init", str(proj_empty), "--source", str(b_empty["by_page"]))
+            self.assertNotEqual(res_empty.returncode, 0, "0-byte local image must block by-page init")
+            self.assertIn("empty", (res_empty.stdout + res_empty.stderr).lower())
+            self.assertFalse((proj_empty / "_internal" / "source" / "source_assets.json").exists())
+
+            # 2) Directory path referenced as image blocks init before writing source_assets.json
+            dir_md = (
+                "---\ncontract: planners-doc/2\ndoc: by-page\nproject: DirImg\n---\n\n"
+                "# 一、结论\n\n## 目录误引\n\n### 正文\n\n调研样本 120 人中 78 人愿意复购，占比 65%。\n\n"
+                "![目录](assets/subdir)\n"
+            )
+            b_dir = _write_valid_bypage_bundle(root / "case-dir", by_page_text=dir_md)
+            (b_dir["by_page"].parent / "assets" / "subdir").mkdir(parents=True, exist_ok=True)
+            proj_dir = root / "proj-dir-img"
+            res_dir = _run_cli("init", str(proj_dir), "--source", str(b_dir["by_page"]))
+            self.assertNotEqual(res_dir.returncode, 0, "Directory image reference must block by-page init")
+            self.assertIn("regular file", (res_dir.stdout + res_dir.stderr).lower())
+            self.assertFalse((proj_dir / "_internal" / "source" / "source_assets.json").exists())
+
+            # 3) Missing local image blocks init
+            b_missing = _write_valid_bypage_bundle(root / "case-missing")
+            b_missing["img_path"].unlink()
+            proj_missing = root / "proj-missing-img"
+            res_missing = _run_cli("init", str(proj_missing), "--source", str(b_missing["by_page"]))
+            self.assertNotEqual(res_missing.returncode, 0, "Missing local image must block by-page init")
+            self.assertFalse((proj_missing / "_internal" / "source" / "source_assets.json").exists())
+
+            # 4) Lexical parent-escape and symlink-escape block init before writing source_assets.json
+            escape_md = (
+                "---\ncontract: planners-doc/2\ndoc: by-page\nproject: EscImg\n---\n\n"
+                "# 一、结论\n\n## 越界图片\n\n### 正文\n\n调研样本 120 人中 78 人愿意复购，占比 65%。\n\n"
+                "![越界](../outside.png)\n"
+            )
+            b_esc = _write_valid_bypage_bundle(root / "case-esc", by_page_text=escape_md)
+            proj_esc = root / "proj-esc-img"
+            res_esc = _run_cli("init", str(proj_esc), "--source", str(b_esc["by_page"]))
+            self.assertNotEqual(res_esc.returncode, 0, "Parent-escaping image must block by-page init")
+            self.assertFalse((proj_esc / "_internal" / "source" / "source_assets.json").exists())
+
+            sym_md = escape_md.replace("../outside.png", "assets/escape.png")
+            b_sym = _write_valid_bypage_bundle(root / "case-sym", by_page_text=sym_md)
+            sym_path = b_sym["by_page"].parent / "assets" / "escape.png"
+            try:
+                sym_path.symlink_to(outside)
+            except OSError:
+                sym_path = None
+            if sym_path is not None:
+                proj_sym = root / "proj-sym-img"
+                res_sym = _run_cli("init", str(proj_sym), "--source", str(b_sym["by_page"]))
+                self.assertNotEqual(res_sym.returncode, 0, "Symlink-escaping image must block by-page init")
+                self.assertFalse((proj_sym / "_internal" / "source" / "source_assets.json").exists())
+
+            # 5) sync-upstream rejects 0-byte image without overwriting existing valid source_assets.json
+            b_sync = _write_valid_bypage_bundle(root / "case-sync")
+            proj_sync = root / "proj-sync-empty-img"
+            res_init = _run_cli("init", str(proj_sync), "--source", str(b_sync["by_page"]))
+            self.assertEqual(res_init.returncode, 0, res_init.stdout + res_init.stderr)
+            before_assets = (proj_sync / "_internal" / "source" / "source_assets.json").read_text(encoding="utf-8")
+            b_sync["img_path"].write_bytes(b"")
+            res_sync = _run_cli("sync-upstream", str(proj_sync))
+            self.assertNotEqual(res_sync.returncode, 0, "0-byte image must block sync-upstream")
+            self.assertIn("empty", (res_sync.stdout + res_sync.stderr).lower())
+            after_assets = (proj_sync / "_internal" / "source" / "source_assets.json").read_text(encoding="utf-8")
+            self.assertEqual(after_assets, before_assets, "Failed sync-upstream must not mutate source_assets.json")
+
+    def test_bypage_trailing_sources_callout_exclusion_matches_bypage_check_parity(self):
+        from lib.common import node_binary
+
+        by_page_md = (
+            "---\ncontract: planners-doc/2\ndoc: by-page\nproject: CalloutParity\n---\n\n"
+            "# 一、核心策略\n\n"
+            "## 混合页：Callout 留制作，后续双引用归出处\n\n"
+            "### 正文\n\n"
+            "调研样本 120 人中 78 人愿意复购，占比 65%。\n\n"
+            "### 制作\n\n"
+            "- 左图右表。\n\n"
+            "> [!NOTE] 排版提示\n"
+            "> 保持图表居中对齐。\n\n"
+            "> 消费者调研报告 P12（2026-11）。\n\n"
+            "> 复购追踪简表\n\n"
+            "## 制作尾 Callout 不进出处\n\n"
+            "### 正文\n\n"
+            "品牌心智聚焦单一主轴。\n\n"
+            "### 制作\n\n"
+            "> [!TIP] 全页留白保持四成以上。\n\n"
+            "## 正文尾多行小写 Callout 留在正文\n\n"
+            "### 正文\n\n"
+            "首期试点覆盖华东核心门店。\n\n"
+            ">\n"
+            "> [!warning] 口径说明\n"
+            "> 仅含直营门店数据。\n\n"
+            "## 口播尾 Callout 留在口播\n\n"
+            "### 正文\n\n"
+            "执行节奏按季度推进。\n\n"
+            "### 口播\n\n"
+            "开场先给结论。\n\n"
+            "> [!IMPORTANT] 停顿三秒再切下一页。\n\n"
+            "## 裸引用后接 Callout 遇 Callout 即停\n\n"
+            "### 正文\n\n"
+            "渠道协同减少内耗。\n\n"
+            "### 制作\n\n"
+            "> 视觉参考：暗底高对比。\n\n"
+            "> [!CAUTION] 勿叠加装饰水印。\n\n"
+            "## 代码块内的引用行不进出处\n\n"
+            "### 正文\n\n"
+            "输出标准引用模板。\n\n"
+            "### 制作\n\n"
+            "```markdown\n"
+            "> 代码块里的伪引用\n"
+            "```\n\n"
+            "## 零出处封面观点页\n\n"
+            "### 正文\n\n"
+            "从渠道驱动转向产品心智驱动。\n"
+        )
 
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            bundle = _write_valid_bypage_bundle(root / ".planners")
+            bundle = _write_valid_bypage_bundle(root / ".planners", by_page_text=by_page_md)
+            proj = root / "proj-callout-parity"
+            res = _run_cli("init", str(proj), "--source", str(bundle["by_page"]))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
-            with patch.object(intake, "resolve_module", side_effect=without_planners_note):
-                # 1) Valid bundle succeeds without planners-note
-                out = intake.init_project(str(root / "proj-standalone"), source=str(bundle["by_page"]))
-                self.assertTrue(out["ok"])
-                self.assertTrue(out["upstream"]["assets_manifest"]["present"])
-                self.assertEqual(out["upstream"]["assets_manifest"]["asset_count"], 1)
+            pc = json.loads((proj / "_internal" / "content" / "page_content.json").read_text(encoding="utf-8"))
+            pages = {p["page_key"]: p for p in pc["pages"]}
+            self.assertEqual(len(pages), 7)
 
-                # 2) Markdown fences, N-backtick inline code, and <...> URLs (including spaces) match planners-note parser
-                spaced_img = bundle["by_page"].parent / "assets" / "evidence chart 2026.png"
-                spaced_bytes = _png_bytes(48, 24, (0x12, 0x34, 0x56))
-                spaced_img.write_bytes(spaced_bytes)
-                spaced_manifest = json.loads(bundle["assets_manifest_path"].read_text(encoding="utf-8"))
-                spaced_manifest["assets"] = [
-                    {
-                        "path": "assets/evidence chart 2026.png",
-                        "kind": "bitmap",
-                        "sha256": _sha256_bytes(spaced_bytes),
-                        "bytes": len(spaced_bytes),
-                        "anchors": [],
-                        "alt": "带空格证据图",
-                    }
-                ]
-                fenced_md = bundle["by_page_text"].replace(
-                    "![证据图](assets/evidence.png)",
-                    "```md\n![fenced](assets/ghost1.png)\n```\n\n"
-                    "~~~\n![tilde](assets/ghost2.png)\n~~~\n\n"
-                    "示例 `![inline1](assets/ghost3.png)` 与 ``![inline2](assets/ghost4.png)``。\n\n"
-                    "![带空格证据图](<assets/evidence chart 2026.png> \"带空格证据\")",
+            # p01: Callout stays in production_notes; both trailing non-Callout blocks go into sources
+            self.assertIn("[!NOTE] 排版提示", pages["p01"]["production_notes"])
+            self.assertIn("保持图表居中对齐。", pages["p01"]["production_notes"])
+            self.assertNotIn("消费者调研报告", pages["p01"]["production_notes"])
+            self.assertEqual(
+                pages["p01"]["sources"],
+                "> 消费者调研报告 P12（2026-11）。\n> 复购追踪简表",
+            )
+
+            # p02: single-line Callout stays in production_notes, sources empty
+            self.assertEqual(pages["p02"]["production_notes"], "> [!TIP] 全页留白保持四成以上。")
+            self.assertEqual(pages["p02"]["sources"], "")
+
+            # p03: multi-line lowercase Callout with leading empty quote stays in content, sources empty
+            self.assertIn("[!warning] 口径说明", pages["p03"]["content"])
+            self.assertIn("仅含直营门店数据。", pages["p03"]["content"])
+            self.assertEqual(pages["p03"]["sources"], "")
+
+            # p04: Callout at end of spoken notes stays in notes, sources empty
+            self.assertIn("[!IMPORTANT] 停顿三秒再切下一页。", pages["p04"]["notes"])
+            self.assertEqual(pages["p04"]["sources"], "")
+
+            # p05: bare quote followed by Callout -> stop at Callout, neither enters sources
+            self.assertIn("视觉参考：暗底高对比。", pages["p05"]["production_notes"])
+            self.assertIn("[!CAUTION] 勿叠加装饰水印。", pages["p05"]["production_notes"])
+            self.assertEqual(pages["p05"]["sources"], "")
+
+            # p06: fenced code block ending with > line stays in production_notes, sources empty
+            self.assertIn("> 代码块里的伪引用", pages["p06"]["production_notes"])
+            self.assertEqual(pages["p06"]["sources"], "")
+
+            # p07: 0-source slide
+            self.assertEqual(pages["p07"]["sources"], "")
+
+            # Cross-check exact parity against sibling planners-bypage/scripts/check.mjs when present
+            bypage_check = SKILL_ROOT.parents[1] / "02-content-assembly" / "planners-bypage" / "scripts" / "check.mjs"
+            if bypage_check.is_file():
+                chk = subprocess.run(
+                    [node_binary(), str(bypage_check), str(bundle["by_page"])],
+                    capture_output=True,
+                    text=True,
                 )
-                orig_manifest_text = bundle["assets_manifest_path"].read_text(encoding="utf-8")
-                bundle["by_page"].write_text(fenced_md, encoding="utf-8")
-                bundle["assets_manifest_path"].write_text(
-                    json.dumps(spaced_manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+                self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+                receipt = json.loads(chk.stdout)
+                self.assertTrue(receipt["valid"], receipt)
+                self.assertEqual(receipt["checked"]["pages"], len(pages))
+                self.assertEqual(receipt["checked"]["source_blocks"], 2)
+
+    def test_bypage_parser_is_fence_aware_for_mermaid_headings_and_chapter_intros(self):
+        from lib.common import node_binary
+
+        by_page_md = (
+            "---\ncontract: planners-doc/2\ndoc: by-page\nproject: FenceAware\n---\n\n"
+            "# 一、系统架构\n\n"
+            "第一章引导说明，不归属任何单页。\n\n"
+            "## 架构闭环总览\n\n"
+            "### 正文\n\n"
+            "核心闭环覆盖采集、编排与交付三阶段。\n\n"
+            "```mermaid\n"
+            "flowchart LR\n"
+            "  # 伪章节标题\n"
+            "  ## 伪页面标题\n"
+            "  ### 制作\n"
+            "  ### 伪小节\n"
+            "  A[采集] --> B[编排] --> C[交付]\n"
+            "```\n\n"
+            "~~~markdown\n"
+            "## 伪波浪页\n"
+            "### 口播\n"
+            "~~~\n\n"
+            "````markdown\n"
+            "```text\n"
+            "## 伪四反引号页\n"
+            "```\n"
+            "````\n\n"
+            "复购调研样本 120 人中 78 人愿意复购，占比 65%。\n\n"
+            "### 口播\n\n"
+            "从左到右讲清三阶段流转。\n\n"
+            "### 制作\n\n"
+            "- 用主题化 diagram 插槽重绘 Mermaid 流程。\n\n"
+            "# 二、落地节奏\n\n"
+            "第二章引导说明，不应泄漏进上一页制作区。\n\n"
+            "## 季度推进排期\n\n"
+            "### 正文\n\n"
+            "首期聚焦直营试点，次季扩至全渠。\n"
+        )
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            bundle = _write_valid_bypage_bundle(root / ".planners", by_page_text=by_page_md)
+            proj = root / "proj-fence-aware"
+            res = _run_cli("init", str(proj), "--source", str(bundle["by_page"]))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            pc = json.loads((proj / "_internal" / "content" / "page_content.json").read_text(encoding="utf-8"))
+            self.assertEqual([p["page_key"] for p in pc["pages"]], ["p01", "p02"])
+            p01, p02 = pc["pages"]
+            self.assertEqual(p01["chapter"], "一、系统架构")
+            self.assertEqual(p01["title"], "架构闭环总览")
+            self.assertIn("flowchart LR", p01["content"])
+            self.assertIn("### 制作", p01["content"])
+            self.assertIn("## 伪四反引号页", p01["content"])
+            self.assertIn("复购调研样本 120 人中 78 人愿意复购，占比 65%。", p01["content"])
+            self.assertEqual(p01["notes"], "从左到右讲清三阶段流转。")
+            self.assertEqual(p01["production_notes"], "- 用主题化 diagram 插槽重绘 Mermaid 流程。")
+            self.assertNotIn("第二章引导说明", p01["production_notes"])
+
+            self.assertEqual(p02["chapter"], "二、落地节奏")
+            self.assertEqual(p02["title"], "季度推进排期")
+            self.assertEqual(p02["content"], "首期聚焦直营试点，次季扩至全渠。")
+
+            bypage_check = SKILL_ROOT.parents[1] / "02-content-assembly" / "planners-bypage" / "scripts" / "check.mjs"
+            if bypage_check.is_file():
+                chk = subprocess.run(
+                    [node_binary(), str(bypage_check), str(bundle["by_page"])],
+                    capture_output=True,
+                    text=True,
                 )
-                fenced_res = intake.validate_sibling_assets_manifest(bundle["by_page"], required=True)
-                self.assertTrue(fenced_res["present"])
-                self.assertEqual(fenced_res["asset_count"], 1)
-                spaced_img.unlink()
-                bundle["assets_manifest_path"].write_text(orig_manifest_text, encoding="utf-8")
-
-                # Restore clean markdown & audit for fault-injection cases
-                bundle["by_page"].write_text(bundle["by_page_text"], encoding="utf-8")
-                bundle["audit_path"].write_text(json.dumps(bundle["audit_payload"], ensure_ascii=False, indent=2), encoding="utf-8")
-                valid_manifest = json.loads(bundle["assets_manifest_path"].read_text(encoding="utf-8"))
-
-                # 3) All 16 doc-assets/1 error codes fail loudly with matching codes
-                outside = root / "secret.png"
-                outside.write_bytes(_png_bytes())
-                symlink_asset = bundle["by_page"].parent / "assets" / "escape.png"
-
-                faults = [
-                    ("manifest_syntax", "{not json"),
-                    ("contract_version", {**valid_manifest, "contract": "doc-assets/99"}),
-                    ("doc_mismatch", {**valid_manifest, "doc": "other.md"}),
-                    ("assets_type", {**valid_manifest, "assets": {}}),
-                    ("asset_shape", {**valid_manifest, "assets": ["bad"]}),
-                    ("asset_path", {**valid_manifest, "assets": [{**valid_manifest["assets"][0], "path": "/abs/evidence.png"}]}),
-                    ("asset_duplicate", {**valid_manifest, "assets": [valid_manifest["assets"][0], valid_manifest["assets"][0]]}),
-                    ("asset_unregistered", {**valid_manifest, "assets": []}),
-                    ("asset_kind", {**valid_manifest, "assets": [{**valid_manifest["assets"][0], "kind": "svg"}]}),
-                    ("asset_hash_mismatch", {**valid_manifest, "assets": [{**valid_manifest["assets"][0], "sha256": "0" * 64}]}),
-                    ("asset_bytes_mismatch", {**valid_manifest, "assets": [{**valid_manifest["assets"][0], "bytes": 999}]}),
-                    ("asset_anchors", {**valid_manifest, "assets": [{**valid_manifest["assets"][0], "anchors": ["b1"]}]}),
-                    ("asset_alt", {**valid_manifest, "assets": [{**valid_manifest["assets"][0], "alt": "错标题"}]}),
-                    ("asset_lineage", {**valid_manifest, "assets": [{**valid_manifest["assets"][0], "replaced_from_sha256": "bad"}]}),
-                    (
-                        "asset_lineage",
-                        {**valid_manifest, "assets": [{**valid_manifest["assets"][0], "replaced_from_sha256": valid_manifest["assets"][0]["sha256"]}]},
-                    ),
-                ]
-                for idx, (expected_code, payload) in enumerate(faults):
-                    raw_text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False, indent=2)
-                    bundle["assets_manifest_path"].write_text(raw_text, encoding="utf-8")
-                    with self.assertRaises(ValueError, msg=f"Fault {expected_code} must raise") as ctx:
-                        intake.init_project(str(root / f"proj-fault-{idx}"), source=str(bundle["by_page"]))
-                    self.assertIn(f"[{expected_code}]", str(ctx.exception))
-
-                # asset_unreferenced & asset_missing
-                extra = {
-                    **valid_manifest["assets"][0],
-                    "path": "assets/unused.png",
-                }
-                (bundle["by_page"].parent / "assets" / "unused.png").write_bytes(_png_bytes())
-                bundle["assets_manifest_path"].write_text(
-                    json.dumps({**valid_manifest, "assets": [valid_manifest["assets"][0], extra]}, ensure_ascii=False),
-                    encoding="utf-8",
-                )
-                with self.assertRaises(ValueError) as ctx_unref:
-                    intake.init_project(str(root / "proj-unref"), source=str(bundle["by_page"]))
-                self.assertIn("[asset_unreferenced]", str(ctx_unref.exception))
-
-                # Symlink escaping doc dir -> asset_path
-                try:
-                    symlink_asset.symlink_to(outside)
-                except OSError:
-                    symlink_asset = None
-                if symlink_asset is not None:
-                    escape_md = bundle["by_page_text"].replace("assets/evidence.png", "assets/escape.png")
-                    bundle["by_page"].write_text(escape_md, encoding="utf-8")
-                    rec = doc_assets.validate_doc_assets_manifest(bundle["by_page"], bundle["assets_manifest_path"])
-                    self.assertFalse(rec["valid"])
-                    self.assertTrue(any(e["code"] == "asset_path" for e in rec["errors"]))
-                    symlink_asset.unlink()
-                    bundle["by_page"].write_text(bundle["by_page_text"], encoding="utf-8")
-
-                # asset_missing (missing file on disk) and manifest_missing
-                bundle["img_path"].unlink()
-                bundle["assets_manifest_path"].write_text(json.dumps(valid_manifest, ensure_ascii=False), encoding="utf-8")
-                with self.assertRaises(ValueError) as ctx_missing:
-                    intake.validate_sibling_assets_manifest(bundle["by_page"], required=True)
-                self.assertIn("[asset_missing]", str(ctx_missing.exception))
-
-                rec_missing_manifest = doc_assets.validate_doc_assets_manifest(
-                    bundle["by_page"], bundle["by_page"].with_name("absent.assets.json")
-                )
-                self.assertFalse(rec_missing_manifest["valid"])
-                self.assertEqual(rec_missing_manifest["errors"][0]["code"], "manifest_missing")
-
-            # 4) When planners-note IS installed and rejects manifest, fail loudly without falling back
-            bundle["img_path"].write_bytes(_png_bytes())
-            bad_manifest = json.loads(json.dumps(valid_manifest))
-            bad_manifest["assets"][0]["sha256"] = "0" * 64
-            bundle["assets_manifest_path"].write_text(json.dumps(bad_manifest, ensure_ascii=False), encoding="utf-8")
-            with patch.object(doc_assets, "validate_doc_assets_manifest", side_effect=AssertionError("should not fallback")):
-                with self.assertRaises(ValueError) as ctx_node:
-                    intake.validate_sibling_assets_manifest(bundle["by_page"], required=True)
-                self.assertIn("asset_hash_mismatch", str(ctx_node.exception))
+                self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+                receipt = json.loads(chk.stdout)
+                self.assertTrue(receipt["valid"], receipt)
+                self.assertEqual(receipt["checked"]["chapters"], 2)
+                self.assertEqual(receipt["checked"]["pages"], 2)
 
     def test_sync_upstream_reconciles_removed_pages_cleanly_while_preserving_revision_history(self):
         if str(SCRIPTS_DIR) not in sys.path:
@@ -731,19 +1198,10 @@ class BypageIntakeGateTests(unittest.TestCase):
         fact_check_cli = module_script("planners-fact-check", "scripts/fact-check.mjs")
         node = node_binary()
 
-        def _refresh_audit_and_assets(planners_dir, by_page_text, assets_entries):
+        def _refresh_audit(planners_dir, by_page_text):
             by_page = planners_dir / "by-page.md"
             by_page.write_text(by_page_text, encoding="utf-8")
-            assets_manifest = {
-                "contract": "doc-assets/1",
-                "doc": "by-page.md",
-                "assets": assets_entries,
-            }
-            (planners_dir / "by-page.assets.json").write_text(
-                json.dumps(assets_manifest, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
             source_index_path = planners_dir / "source-index.json"
-            source_index = json.loads(source_index_path.read_text(encoding="utf-8"))
             surface_path = planners_dir / "surface.json"
             surf_proc = subprocess.run(
                 [node, str(fact_check_cli), "surface", str(by_page), "--source-index", str(source_index_path), "--out", str(surface_path)],
@@ -751,39 +1209,31 @@ class BypageIntakeGateTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(surf_proc.returncode, 0, surf_proc.stdout + surf_proc.stderr)
-            surface_doc = json.loads(surface_path.read_text(encoding="utf-8"))
-            suspects = [
+            audit_path = planners_dir / "fact-audit.json"
+            init_proc = subprocess.run(
+                [
+                    node, str(fact_check_cli), "audit", "init", str(by_page),
+                    "--source-index", str(source_index_path),
+                    "--surface", str(surface_path),
+                    "--out", str(audit_path),
+                    "--checker", "test-checker",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(init_proc.returncode, 0, init_proc.stdout + init_proc.stderr)
+            audit_payload = json.loads(audit_path.read_text(encoding="utf-8"))
+            audit_payload["orphan_notes"] = [
                 {
-                    "id": u["id"],
-                    "surface_id": u["id"],
-                    "surface": str(u["surface"]),
-                    "kind": "unsourced",
-                    "class": "non_factual",
-                    "verdict": "correct",
-                    "decided_by": "agent",
+                    "surface_id": item["surface_id"],
+                    "surface": str(item["surface"]),
+                    "line": item.get("line"),
+                    "category": "non_factual",
                     "note": "测试夹具结构编号",
                 }
-                for u in (surface_doc.get("unmatched_in_sources") or [])
+                for item in (audit_payload.get("orphan_notes") or [])
             ]
-            audit_payload = {
-                "contract_version": "fact-audit/1.1.0",
-                "artifact": {"path": "by-page.md", "sha256": _sha256_bytes(by_page_text.encode("utf-8"))},
-                "surface": {
-                    "path": "surface.json",
-                    "sha256": surface_doc["surface_sha256"],
-                    "unmatched_count": len(surface_doc.get("unmatched_in_sources") or []),
-                },
-                "source_index": {
-                    "path": "source-index.json",
-                    "index_sha256": source_index["index_sha256"],
-                    "read_at": "2026-12-14",
-                },
-                "checker": "test-checker",
-                "checked_at": "2026-12-14",
-                "blind_spots": [],
-                "suspects": suspects,
-            }
-            (planners_dir / "fact-audit.json").write_text(
+            audit_path.write_text(
                 json.dumps(audit_payload, ensure_ascii=False, indent=2), encoding="utf-8"
             )
 
@@ -792,26 +1242,9 @@ class BypageIntakeGateTests(unittest.TestCase):
             planners_dir = root / ".planners"
             bundle = _write_valid_bypage_bundle(planners_dir)
 
-            img1_bytes = bundle["img_path"].read_bytes()
             img3_bytes = _png_bytes(44, 22, (0xAA, 0x33, 0x44))
             img3_path = planners_dir / "assets" / "extra.png"
             img3_path.write_bytes(img3_bytes)
-            asset1 = {
-                "path": "assets/evidence.png",
-                "kind": "bitmap",
-                "sha256": _sha256_bytes(img1_bytes),
-                "bytes": len(img1_bytes),
-                "anchors": [],
-                "alt": "证据图",
-            }
-            asset3 = {
-                "path": "assets/extra.png",
-                "kind": "bitmap",
-                "sha256": _sha256_bytes(img3_bytes),
-                "bytes": len(img3_bytes),
-                "anchors": [],
-                "alt": "第三页配图",
-            }
 
             three_page_md = (
                 "---\ncontract: planners-doc/2\ndoc: by-page\nproject: SyncRemoval\n---\n\n"
@@ -820,7 +1253,7 @@ class BypageIntakeGateTests(unittest.TestCase):
                 "## 第二页增长路径\n\n### 正文\n\n聚焦高复购渠道。\n\n"
                 "## 第三页待删附录\n\n### 正文\n\n此页后续将从上游移除。\n\n![第三页配图](assets/extra.png)\n"
             )
-            _refresh_audit_and_assets(planners_dir, three_page_md, [asset1, asset3])
+            _refresh_audit(planners_dir, three_page_md)
 
             proj = root / "proj-sync-removal"
             init_res = _run_cli("init", str(proj), "--source", str(bundle["by_page"]))
@@ -855,12 +1288,13 @@ class BypageIntakeGateTests(unittest.TestCase):
                 "## 第一页核心结论\n\n### 正文\n\n调研样本 120 人中 78 人愿意复购，占比 65%。\n\n![证据图](assets/evidence.png)\n\n"
                 "## 第二页增长路径\n\n### 正文\n\n聚焦高复购渠道并精简页数。\n"
             )
-            _refresh_audit_and_assets(planners_dir, two_page_md, [asset1])
+            _refresh_audit(planners_dir, two_page_md)
 
             sync_res = _run_cli("sync-upstream", str(proj))
             self.assertEqual(sync_res.returncode, 0, sync_res.stdout + sync_res.stderr)
             sync_out = json.loads(sync_res.stdout)
             self.assertTrue(sync_out["ok"])
+            self.assertNotIn("assets_manifest", sync_out["upstream"])
             self.assertEqual(sync_out["synced_pages"], ["p01", "p02"])
             self.assertEqual(sync_out["removed_pages"], ["p03"])
             self.assertEqual(sync_out["order"], ["p01", "p02"])
@@ -888,7 +1322,7 @@ class BypageIntakeGateTests(unittest.TestCase):
 
             # 2) Re-adding a 3rd page in a subsequent upstream revision cleanly restores p03
             restored_three_md = two_page_md + "\n## 第三页新增结论\n\n### 正文\n\n重新纳入第三页。\n"
-            _refresh_audit_and_assets(planners_dir, restored_three_md, [asset1])
+            _refresh_audit(planners_dir, restored_three_md)
             sync2 = _run_cli("sync-upstream", str(proj))
             self.assertEqual(sync2.returncode, 0, sync2.stdout + sync2.stderr)
             sync2_out = json.loads(sync2.stdout)
@@ -1407,6 +1841,86 @@ class TextGuardTests(unittest.TestCase):
             self.assertEqual(res_p2.returncode, 0, res_p2.stdout + res_p2.stderr)
             st_all = json.loads(_run_cli("state", str(proj_md)).stdout)
             self.assertTrue(st_all.get("copy_confirmed"))
+
+    def test_text_guard_strips_inline_mermaid_fences_while_protecting_surrounding_prose_and_inline_code(self):
+        mermaid_bypage = (
+            "---\ncontract: planners-doc/2\ndoc: by-page\nproject: MermaidGuard\n---\n\n"
+            "# 一、闭环架构\n\n"
+            "## 复购率达到 65% 的三层闭环\n\n"
+            "### 正文\n\n"
+            "调研样本 120 人中 78 人愿意复购，占比 65%，并遵循 `UTF-8` 标准。\n\n"
+            "```mermaid\n"
+            "flowchart LR\n"
+            "  subgraph 引擎层\n"
+            "    A[数据采集] --> B[策略编排]\n"
+            "  end\n"
+            "  B --> C[画布交付]\n"
+            "```\n\n"
+            "~~~mermaid\n"
+            "graph TD\n"
+            "  X[复盘] --> Y[沉淀]\n"
+            "~~~\n\n"
+            "核心结论经独立审计确认。\n\n"
+            "> 消费者调研报告 P12（2026-11）。\n"
+        )
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            bundle = _write_valid_bypage_bundle(root / ".planners", by_page_text=mermaid_bypage)
+            proj = root / "proj-mermaid-guard"
+            init_res = _run_cli("init", str(proj), "--source", str(bundle["by_page"]))
+            self.assertEqual(init_res.returncode, 0, init_res.stdout + init_res.stderr)
+
+            # 1) Starter SVG must not dump raw Mermaid DSL lines onto the canvas and passes lint-only cleanly
+            working = proj / "slides" / "p01.svg"
+            starter_text = working.read_text(encoding="utf-8")
+            self.assertNotIn("flowchart LR", starter_text)
+            self.assertNotIn("subgraph", starter_text)
+            self.assertNotIn("graph TD", starter_text)
+            chk_starter = _run_cli("check", str(proj), "--pages", "p01", "--lint-only")
+            self.assertEqual(chk_starter.returncode, 0, chk_starter.stdout + chk_starter.stderr)
+            starter_report = json.loads(chk_starter.stdout)
+            p01_starter_audit = next(p for p in starter_report["pages"] if p["page_key"] == "p01")["copy_audit"]
+            self.assertEqual(p01_starter_audit["missing_text"], [])
+            self.assertEqual(p01_starter_audit["added_text"], [])
+
+            # 2) Designed SVG replaces inline Mermaid with a themed Visual Slot (zero raw Mermaid DSL tokens) -> PASSES!
+            themed_slot_svg = (
+                '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">\n'
+                '  <rect id="bg" data-workbench-id="bg" x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>\n'
+                '  <text id="title" data-workbench-id="title" x="96" y="120" font-family="PingFang SC" font-size="44" font-weight="700" fill="#111827">复购率达到 65% 的三层闭环</text>\n'
+                '  <text id="body_1" data-workbench-id="body_1" x="96" y="210" font-family="PingFang SC" font-size="24" fill="#1F2937">调研样本 120 人中 78 人愿意复购，占比 65%，并遵循 UTF-8 标准。</text>\n'
+                '  <text id="body_2" data-workbench-id="body_2" x="96" y="260" font-family="PingFang SC" font-size="24" fill="#1F2937">核心结论经独立审计确认。</text>\n'
+                '  <g id="slot_arch" data-slot-id="d_01" data-slot-engine="diagram">\n'
+                '    <rect x="96" y="360" width="320" height="120" rx="8" fill="#F3F4F6" stroke="#111827" stroke-width="1.5"/>\n'
+                '    <text id="n1" data-workbench-id="n1" x="256" y="428" text-anchor="middle" font-family="PingFang SC" font-size="22" fill="#111827">数据采集</text>\n'
+                '    <rect x="520" y="360" width="320" height="120" rx="8" fill="#F3F4F6" stroke="#111827" stroke-width="1.5"/>\n'
+                '    <text id="n2" data-workbench-id="n2" x="680" y="428" text-anchor="middle" font-family="PingFang SC" font-size="22" fill="#111827">策略编排</text>\n'
+                '  </g>\n'
+                '</svg>\n'
+            )
+            working.write_text(themed_slot_svg, encoding="utf-8")
+            commit_ok = _run_cli("commit", str(proj), "--page", "p01")
+            self.assertEqual(commit_ok.returncode, 0, commit_ok.stdout + commit_ok.stderr)
+
+            chk_slot = _run_cli("check", str(proj), "--pages", "p01", "--lint-only")
+            self.assertEqual(chk_slot.returncode, 0, chk_slot.stdout + chk_slot.stderr)
+            slot_audit = next(p for p in json.loads(chk_slot.stdout)["pages"] if p["page_key"] == "p01")["copy_audit"]
+            self.assertEqual(slot_audit["missing_text"], [])
+
+            # 3) Omitting surrounding prose or mutating inline-code text still hard-blocks with baseline_copy_missing
+            working.write_text(themed_slot_svg.replace("核心结论经独立审计确认。", ""), encoding="utf-8")
+            bad_prose = _run_cli("commit", str(proj), "--page", "p01")
+            self.assertNotEqual(bad_prose.returncode, 0)
+            bad_prose_out = json.loads(bad_prose.stdout)
+            self.assertEqual(bad_prose_out["code"], "text_guard_violation")
+            self.assertTrue(any(v["kind"] == "baseline_copy_missing" for v in bad_prose_out.get("violations") or []))
+
+            working.write_text(themed_slot_svg.replace("UTF-8", "GBK"), encoding="utf-8")
+            bad_inline = _run_cli("commit", str(proj), "--page", "p01")
+            self.assertNotEqual(bad_inline.returncode, 0)
+            bad_inline_out = json.loads(bad_inline.stdout)
+            self.assertEqual(bad_inline_out["code"], "text_guard_violation")
+            self.assertTrue(any(v["kind"] == "baseline_copy_missing" for v in bad_inline_out.get("violations") or []))
 
 
 class AssetGuardAndUnlockedGeometryTests(unittest.TestCase):

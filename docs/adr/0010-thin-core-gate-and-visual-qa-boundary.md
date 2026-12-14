@@ -14,7 +14,7 @@ references: ./0001-svg-ir-and-pluggable-visual-slots.md, ./0005-open-source-kern
    - **PPTX 原生可编辑语法红线留在日常 `check`**：继续拦截普通元素上的 `<filter>`、`<marker>`、`<mask>`、`rotate()` / `skew()` / `matrix()`、`textLength` 与非法字重，确保从第一稿起即 100% 保持 PowerPoint 原生可编辑属性，避免临近导出才大面积返工或被静默栅格化；仅对**显式声明 `data-slot-export="image"`** 的局部复杂插槽放行降级，并由图表插槽显式声明 `data-slot-export="native"`，从导出器内核移除硬编码引擎特例。
    - **去特例后的线性化 WCAG 2.1 对比度**：移除作者水印、浅色 `rgb >= 216` 暗底误判与写死色号白名单，补齐 `axis-tick` 豁免；当文字落在 `<image>` 背景之上时自动降级为 `warning` 交由 `Visual QA` 目检，不再盲猜白底硬阻断。
 2. **彻底退役土法 Python 空间估算与风格禁令**：删除穿线猜测、容器溢出估算、手算文本重叠、绝对像素边距/字号下限与 Emoji 字符硬禁令；空间呼吸感、对齐与排版审美统一回归真实 Chromium PNG + `Visual QA` 与提示词约束。
-3. **收窄导入为严格声明式契约，退役内置文档启发式拆页**：`init` 仅承接上游受控 `by-page.md`（保留 `fact-audit` 与 `doc-assets/1` 硬验真）、标准结构化 `pages.json`、纯图片目录与 `--title`；彻底移除普通 Markdown 正则拆页与内置 `.docx` 解析，杂乱文档拆页交由 Agent 对齐页纲，Word 解包直接组合调用 `/docx`。
+3. **收窄导入为严格声明式契约，退役内置文档启发式拆页**：`init` 仅承接上游受控 `by-page.md`（保留 `fact-audit/2.0.0` 硬验真与文中本地相对路径图片目录边界及非空常规文件校验，随上游 v2.0 退役 `doc-assets/1` 旁路清单，并对齐代码块感知拆页、Callout 排除页末出处与 `Text Guard` 排除内联代码块）、标准结构化 `pages.json`、纯图片目录与 `--title`；彻底移除普通 Markdown 正则拆页与内置 `.docx` 解析，杂乱文档拆页交由 Agent 对齐页纲，Word 解包直接组合调用 `/docx`。
 
 ## Considered Options
 

@@ -488,7 +488,7 @@ class FrozenSnapshotExportTests(unittest.TestCase):
 
     def test_semantic_snapshot_binding_upstream_missing_block_and_sync_upstream_recovery(self):
         from pptx import Presentation
-        from test.test_board_core import _sha256_bytes, _write_valid_bypage_bundle
+        from test.test_board_core import _write_valid_bypage_bundle
         from lib.common import node_binary
         from lib.planners_modules import module_script
 
@@ -613,8 +613,7 @@ class FrozenSnapshotExportTests(unittest.TestCase):
                 subprocess.run(
                     [
                         node, str(fact_check_cli), "ledger", "register", str(bundle["source_index_path"]),
-                        "--id", "src-survey", "--path", "survey.md", "--kind", "document",
-                        "--role", "消费者调研原始报告", "--provenance", "source", "--stamp",
+                        "--id", "src-survey", "--path", "survey.md", "--provenance", "source", "--stamp",
                     ],
                     capture_output=True,
                     text=True,
@@ -632,57 +631,31 @@ class FrozenSnapshotExportTests(unittest.TestCase):
                 ).returncode,
                 0,
             )
-            new_source_index = json.loads(bundle["source_index_path"].read_text(encoding="utf-8"))
-            new_surface = json.loads(bundle["surface_path"].read_text(encoding="utf-8"))
-            new_suspects = [
+            self.assertEqual(
+                subprocess.run(
+                    [
+                        node, str(fact_check_cli), "audit", "init", str(bundle["by_page"]),
+                        "--source-index", str(bundle["source_index_path"]),
+                        "--surface", str(bundle["surface_path"]),
+                        "--out", str(bundle["audit_path"]),
+                        "--checker", "test-checker",
+                    ],
+                    capture_output=True,
+                    text=True,
+                ).returncode,
+                0,
+            )
+            new_audit = json.loads(bundle["audit_path"].read_text(encoding="utf-8"))
+            new_audit["orphan_notes"] = [
                 {
-                    "id": "s1",
-                    "surface": "占比 70%",
-                    "kind": "miscalc",
-                    "class": "derived",
-                    "check": {
-                        "op": "pct",
-                        "numerator": 84,
-                        "denominator": 120,
-                        "reported": "70%",
-                        "recomputed": "70%",
-                        "agrees": True,
-                    },
-                    "evidence": {"source_id": "src-survey", "anchor": {"kind": "line", "value": "1"}},
-                    "verdict": "correct",
-                    "decided_by": "agent",
-                    "location": {"page": 1, "line": 10},
-                    "finding": "84/120=70%",
+                    "surface_id": item["surface_id"],
+                    "surface": str(item["surface"]),
+                    "line": item.get("line"),
+                    "category": "non_factual",
+                    "note": "结构/版式编号",
                 }
+                for item in (new_audit.get("orphan_notes") or [])
             ]
-            for u in new_surface.get("unmatched_in_sources") or []:
-                new_suspects.append(
-                    {
-                        "id": u["id"],
-                        "surface_id": u["id"],
-                        "surface": str(u["surface"]),
-                        "kind": "unsourced",
-                        "class": "non_factual",
-                        "verdict": "correct",
-                        "decided_by": "agent",
-                        "note": "结构/版式编号",
-                    }
-                )
-            new_audit = {
-                **bundle["audit_payload"],
-                "artifact": {"path": "by-page.md", "sha256": _sha256_bytes(revised_bypage.encode("utf-8"))},
-                "surface": {
-                    "path": "surface.json",
-                    "sha256": new_surface["surface_sha256"],
-                    "unmatched_count": len(new_surface.get("unmatched_in_sources") or []),
-                },
-                "source_index": {
-                    "path": "source-index.json",
-                    "index_sha256": new_source_index["index_sha256"],
-                    "read_at": "2026-12-11",
-                },
-                "suspects": new_suspects,
-            }
             bundle["audit_path"].write_text(json.dumps(new_audit, ensure_ascii=False, indent=2), encoding="utf-8")
 
             sync_res = _run_cli("sync-upstream", str(proj))

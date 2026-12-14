@@ -1,20 +1,15 @@
-"""Standalone Python validator for doc-assets/1 manifests with planners-note rule parity."""
-import json
+"""Pure Markdown non-prose masking, image reference extraction, and path-containment helpers."""
 import os
 from pathlib import Path
 import re
 
-from lib.common import sha256_bytes
-
-ASSET_CONTRACT = "doc-assets/1"
-
-_FENCE_OPEN_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})(.*)$")
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 IMAGE_REF_RE = re.compile(
-    r'!\[((?:\\\]|[^\]])*)\]\((<[^>\r\n]+>|[^)\s]+)(?:\s+(?:"(?:\\"|[^"])*"|\'(?:\\\'|[^\'])*\'))?\)'
+    r'!\[((?:\\\]|[^\]])*)\]\(\s*(<[^>\r\n]+>|[^)\s]+)(?:\s+(?:"(?:\\"|[^"])*"|\'(?:\\\'|[^\'])*\'|\([^)\r\n]*\)))?\s*\)'
 )
 _IMAGE_REF_RE = IMAGE_REF_RE
 _NON_RELATIVE_RE = re.compile(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|/|\\|~)")
-_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _mask_inline_code_spans(text):
@@ -58,14 +53,38 @@ def _mask_inline_code_spans(text):
 
 
 def _is_fence_close(line_text, fence_char, fence_len):
-    trimmed = line_text.strip()
-    if not trimmed or trimmed[0] != fence_char:
-        return False
-    return len(trimmed) >= fence_len and all(ch == fence_char for ch in trimmed)
+    match = _FENCE_CLOSE_RE.match(line_text)
+    return bool(match and match.group(1)[0] == fence_char and len(match.group(1)) >= fence_len)
 
 
 def _blank_preserving_eol(line_text):
     return "".join(ch if ch in ("\r", "\n") else " " for ch in line_text)
+
+
+def strip_fenced_code_blocks(raw):
+    """Remove CommonMark backtick/tilde fenced code blocks while preserving surrounding Markdown."""
+    text = raw if isinstance(raw, str) else str(raw or "")
+    lines = text.splitlines(keepends=True)
+    out = []
+    idx = 0
+    while idx < len(lines):
+        stripped_eol = lines[idx].rstrip("\r\n")
+        fence_match = _FENCE_OPEN_RE.match(stripped_eol)
+        if fence_match:
+            fence_seq = fence_match.group(1)
+            fence_char = fence_seq[0]
+            fence_len = len(fence_seq)
+            info = fence_match.group(2) or ""
+            if not (fence_char == "`" and "`" in info):
+                idx += 1
+                while idx < len(lines) and not _is_fence_close(lines[idx].rstrip("\r\n"), fence_char, fence_len):
+                    idx += 1
+                if idx < len(lines):
+                    idx += 1
+                continue
+        out.append(lines[idx])
+        idx += 1
+    return "".join(out)
 
 
 def mask_markdown_non_prose(raw, *, mask_frontmatter=True):
@@ -118,12 +137,6 @@ def extract_image_refs(raw):
     return refs
 
 
-def default_manifest_path(doc_path):
-    """Return sibling <doc>.assets.json path matching planners-note convention."""
-    doc = Path(doc_path).resolve()
-    return doc.with_suffix(".assets.json") if doc.suffix else Path(f"{doc}.assets.json")
-
-
 def is_relative_asset_path(rel_path):
     """Return True if rel_path is a non-empty relative path without URL scheme, leading slash, backslash, or tilde."""
     return (
@@ -155,164 +168,3 @@ def real_path_inside(doc_path, file_path):
         return target_real.startswith(prefix)
     except OSError:
         return False
-
-
-def asset_kind(rel_path):
-    """Return expected doc-assets/1 kind for a file path."""
-    return "svg" if Path(rel_path).suffix.lower() == ".svg" else "bitmap"
-
-
-def validate_doc_assets_manifest(doc_path, manifest_path=None):
-    """Validate a doc-assets/1 manifest against Markdown image refs and files on disk."""
-    errors = []
-
-    def push(code, message, **extra):
-        errors.append({"code": code, "message": message, **extra})
-
-    doc = Path(os.path.abspath(str(doc_path)))
-    manifest_file = Path(os.path.abspath(str(manifest_path))) if manifest_path is not None else default_manifest_path(doc)
-    raw_doc = doc.read_text(encoding="utf-8")
-    raw_refs = extract_image_refs(raw_doc)
-
-    by_path = {}
-    for ref in raw_refs:
-        entry = by_path.get(ref["path"])
-        if entry is None:
-            entry = {"path": ref["path"], "alt": ""}
-            by_path[ref["path"]] = entry
-        if not entry["alt"] and ref["alt"]:
-            entry["alt"] = ref["alt"]
-    references = list(by_path.values())
-    checked = {"doc": str(doc), "manifest": str(manifest_file), "assets": len(raw_refs)}
-
-    if not manifest_file.exists():
-        push("manifest_missing", f"资产清单不存在：{manifest_file}")
-        return {"contract": ASSET_CONTRACT, "valid": False, "errors": errors, "checked": checked}
-
-    try:
-        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        push("manifest_syntax", f"资产清单不是合法 JSON：{exc}")
-        return {"contract": ASSET_CONTRACT, "valid": False, "errors": errors, "checked": checked}
-
-    if not isinstance(manifest, dict):
-        manifest = {}
-
-    if manifest.get("contract") != ASSET_CONTRACT:
-        push(
-            "contract_version",
-            f'contract 必须是 "{ASSET_CONTRACT}"，实际 {json.dumps(manifest.get("contract"))}',
-        )
-    if manifest.get("doc") != doc.name:
-        push(
-            "doc_mismatch",
-            f'清单属于 {json.dumps(manifest.get("doc"))}，不是 {doc.name}',
-        )
-    if not isinstance(manifest.get("assets"), list):
-        push("assets_type", "assets 必须是数组")
-        return {"contract": ASSET_CONTRACT, "valid": False, "errors": errors, "checked": checked}
-
-    entries = {}
-    for idx, asset in enumerate(manifest["assets"]):
-        if not isinstance(asset, dict):
-            push("asset_shape", f"第 {idx + 1} 个条目不是对象", index=idx)
-            continue
-        asset_path = asset.get("path") if isinstance(asset.get("path"), str) else ""
-        if not is_relative_asset_path(asset_path):
-            push(
-                "asset_path",
-                f"第 {idx + 1} 个条目的 path 必须是相对路径，实际 {json.dumps(asset.get('path'))}",
-                index=idx,
-            )
-            continue
-        if asset_path in entries:
-            push("asset_duplicate", f"资产 {asset_path} 在清单里出现了两次", path=asset_path)
-            continue
-        entries[asset_path] = {"asset": asset, "index": idx}
-
-    expected = {ref["path"]: ref for ref in references}
-    for ref in references:
-        ref_path = ref["path"]
-        resolved = resolve_inside(doc, ref_path)
-        if resolved is None or not resolved.exists() or not resolved.is_file():
-            push("asset_missing", f"正文引用的图不存在：{ref_path}", path=ref_path)
-            continue
-        if not real_path_inside(doc, resolved):
-            push("asset_path", f"图片指向文档目录之外：{ref_path}", path=ref_path)
-            continue
-        if ref_path not in entries:
-            push("asset_unregistered", f"正文引用了 {ref_path}，但清单里没有登记", path=ref_path)
-
-    for asset_path, meta in entries.items():
-        asset = meta["asset"]
-        idx = meta["index"]
-        reference = expected.get(asset_path)
-        if reference is None:
-            push("asset_unreferenced", f"清单里的 {asset_path} 没有被正文引用", path=asset_path, index=idx)
-            continue
-        resolved = resolve_inside(doc, asset_path)
-        if resolved is None or not resolved.exists() or not resolved.is_file():
-            push("asset_missing", f"清单里的 {asset_path} 指向的文件不存在", path=asset_path, index=idx)
-            continue
-        if not real_path_inside(doc, resolved):
-            push("asset_path", f"图片指向文档目录之外：{asset_path}", path=asset_path, index=idx)
-            continue
-        raw_bytes = resolved.read_bytes()
-        expected_kind = asset_kind(asset_path)
-        if asset.get("kind") != expected_kind:
-            push(
-                "asset_kind",
-                f"{asset_path} 的 kind 应为 {expected_kind}，实际 {json.dumps(asset.get('kind'))}",
-                path=asset_path,
-                index=idx,
-            )
-        digest = sha256_bytes(raw_bytes)
-        if not asset.get("sha256") or asset.get("sha256") != digest:
-            push(
-                "asset_hash_mismatch",
-                f"{asset_path} 的 sha256 与磁盘文件不一致；文件被换过或清单过期",
-                path=asset_path,
-                index=idx,
-            )
-        asset_bytes = asset.get("bytes")
-        if isinstance(asset_bytes, bool) or asset_bytes != len(raw_bytes):
-            push(
-                "asset_bytes_mismatch",
-                f"{asset_path} 的 bytes 应为 {len(raw_bytes)}，实际 {json.dumps(asset_bytes)}",
-                path=asset_path,
-                index=idx,
-            )
-        anchors = asset.get("anchors")
-        if not isinstance(anchors, list) or len(anchors) != 0:
-            push(
-                "asset_anchors",
-                f"{asset_path} 绑定的块身份应为 []，实际 {json.dumps(anchors)}",
-                path=asset_path,
-                index=idx,
-            )
-        actual_alt = "" if asset.get("alt") is None else asset.get("alt")
-        if actual_alt != reference["alt"]:
-            push(
-                "asset_alt",
-                f"{asset_path} 的 alt 应为 {json.dumps(reference['alt'])}，实际 {json.dumps(asset.get('alt'))}",
-                path=asset_path,
-                index=idx,
-            )
-        if "replaced_from_sha256" in asset:
-            prev = asset.get("replaced_from_sha256")
-            if not isinstance(prev, str) or _HEX64_RE.match(prev) is None:
-                push(
-                    "asset_lineage",
-                    f"{asset_path} 的 replaced_from_sha256 必须是 64 位小写十六进制",
-                    path=asset_path,
-                    index=idx,
-                )
-            elif prev == asset.get("sha256"):
-                push(
-                    "asset_lineage",
-                    f"{asset_path} 的 replaced_from_sha256 不能等于当前 sha256",
-                    path=asset_path,
-                    index=idx,
-                )
-
-    return {"contract": ASSET_CONTRACT, "valid": len(errors) == 0, "errors": errors, "checked": checked}
